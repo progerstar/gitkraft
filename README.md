@@ -38,7 +38,7 @@ the [original README](https://github.com/sorinirimies/gitkraft#readme).
   side, with pixel and file sizes. SVG can be switched to its text diff.
 - **AI commit message.** The ✨ button fills in *Summary* and *Description* for the staged
   changes. By default it sends them (a list of all files plus their diffs, shortened if
-  huge) to an AI agent CLI: Claude Code with the Haiku model. With
+  huge) to Codex CLI with `gpt-6-luna`, using the existing Codex login. With
   `"commit_message_backend": "api"` it uses the original's AI API instead (Anthropic or an
   OpenAI-compatible endpoint, styled by `.gitkraft/ai.toml`). The TUI's draft key follows
   the same setting.
@@ -60,8 +60,8 @@ In the GUI `settings.json` (open it with **Ctrl/Cmd + ,**):
 ```jsonc
 {
   // Command that receives the staged changes on stdin and prints the commit message.
-  // Run through `sh -c`. Default: claude -p --model haiku "<prompt>"
-  "commit_message_command": "claude -p --model sonnet 'Write a git commit message for this diff'",
+  // null uses the built-in `codex exec --model gpt-6-luna` command.
+  "commit_message_command": null,
 
   // Where the ✨ button gets the message: "agent" (default) runs commit_message_command,
   // "api" calls the AI API. Its key comes from ANTHROPIC_API_KEY / OPENAI_API_KEY or
@@ -126,10 +126,10 @@ git merge upstream/main
   стало» рядом, с размерами в пикселях и байтах. SVG можно переключить на текстовый дифф.
 - **Сообщение коммита от ИИ.** Кнопка ✨ заполняет *Summary* и *Description* по
   staged-изменениям. По умолчанию отправляет их (список всех файлов и их диффы, слишком
-  большие — укороченными) в CLI ИИ-агента: Claude Code с моделью Haiku. С
-  `"commit_message_backend": "api"` вместо этого идёт в AI API оригинала (Anthropic или
-  OpenAI-совместимый сервер, стиль задаёт `.gitkraft/ai.toml`). Клавиша черновика в TUI
-  следует той же настройке.
+  большие — укороченными) в Codex CLI с моделью `gpt-6-luna`. Генерация использует сохранённую
+  авторизацию Codex. С `"commit_message_backend": "api"` запрос идёт в AI API оригинала
+  (Anthropic или OpenAI-совместимый сервер, стиль задаёт `.gitkraft/ai.toml`). Клавиша
+  черновика в TUI следует той же настройке.
 - **Панель коммита** с многострочным *Description*, кнопкой *Commit to ‹ветка›* и галочкой
   **Push after commit** (push сразу после коммита).
 - **Безопасная отмена изменений.** Корзина спрашивает подтверждение; для нового файла
@@ -146,7 +146,7 @@ git merge upstream/main
 английском разделе выше:
 
 - `commit_message_command` — команда, которая получает изменения на stdin и печатает
-  сообщение коммита (по умолчанию `claude -p --model haiku "…"`);
+  сообщение коммита. Значение `null` включает встроенную команду `codex exec --model gpt-6-luna`;
 - `commit_message_backend` — откуда кнопка ✨ берёт сообщение: `"agent"` (по умолчанию,
   команда выше) или `"api"` (AI API; ключ — из `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` или
   сохранённый командой `gitkraft-tui ai-key anthropic` в системном хранилище ключей;

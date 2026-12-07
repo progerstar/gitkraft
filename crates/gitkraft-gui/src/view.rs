@@ -588,11 +588,33 @@ fn delete_confirmation_banner<'a>(file_name: &str, c: &ThemeColors) -> Element<'
     .into()
 }
 
+/// Maximum height (in logical px) of the error banner's scrollable text area
+/// so a long or multi-line error never covers the rest of the window.
+const ERROR_BANNER_MAX_HEIGHT: f32 = 120.0;
+
+/// Maximum characters rendered inside the error banner; the Copy button always
+/// copies the full untruncated message.
+const ERROR_BANNER_MAX_CHARS: usize = 2000;
+
 /// Render an error banner at the top of the window with a dismiss button.
 fn error_banner<'a>(message: &str, c: &ThemeColors) -> Element<'a, Message> {
     let icon = icon!(icons::EXCLAMATION_TRIANGLE, 14, c.red);
 
-    let msg = text(message.to_string()).size(13).color(c.text_primary);
+    let displayed = gitkraft_core::truncate_str(message, ERROR_BANNER_MAX_CHARS);
+    let msg = text(displayed)
+        .size(13)
+        .color(c.text_primary)
+        .width(Length::Fill)
+        .wrapping(iced::widget::text::Wrapping::WordOrGlyph);
+
+    let msg_area = container(
+        iced::widget::scrollable(msg)
+            .width(Length::Fill)
+            .direction(view_utils::thin_scrollbar())
+            .style(theme::overlay_scrollbar),
+    )
+    .width(Length::Fill)
+    .max_height(ERROR_BANNER_MAX_HEIGHT);
 
     let copy = iced::widget::tooltip(
         iced::widget::button(icon!(icons::CLIPBOARD, 14, c.text_secondary))
@@ -611,13 +633,13 @@ fn error_banner<'a>(message: &str, c: &ThemeColors) -> Element<'a, Message> {
     let banner_row = row![
         icon,
         Space::new().width(8),
-        msg,
-        Space::new().width(Length::Fill),
+        msg_area,
+        Space::new().width(8),
         copy,
         Space::new().width(4),
         dismiss,
     ]
-    .align_y(Alignment::Center)
+    .align_y(Alignment::Start)
     .padding([6, 12])
     .width(Length::Fill);
 

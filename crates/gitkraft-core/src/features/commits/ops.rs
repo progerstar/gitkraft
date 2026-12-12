@@ -102,7 +102,27 @@ pub fn cherry_pick_commit(workdir: &std::path::Path, oid_str: &str) -> anyhow::R
     }
 }
 
-/// Walk the history from HEAD and return up to `max_count` commits.
+/// Start a history walk at HEAD, leaving it unseeded on an unborn branch.
+/// The graph can still add commits from other refs in that case.
+pub(crate) fn head_revwalk(repo: &Repository) -> Result<git2::Revwalk<'_>> {
+    let mut revwalk = repo.revwalk().context("failed to create revwalk")?;
+    revwalk
+        .set_sorting(git2::Sort::TIME | git2::Sort::TOPOLOGICAL)
+        .context("failed to set revwalk sorting")?;
+    match repo.head() {
+        Ok(head) => {
+            let oid = head.target().context("HEAD is not a direct reference")?;
+            revwalk
+                .push(oid)
+                .context("failed to push HEAD to revwalk")?;
+        }
+        Err(err) if err.code() == git2::ErrorCode::UnbornBranch => {}
+        Err(err) => return Err(err).context("failed to resolve HEAD"),
+    }
+    Ok(revwalk)
+}
+
+/// Walk the history from HEAD and all refs and return up to `max_count` commits.
 ///
 /// Commits are sorted topologically and by time (newest first).
 /// Each commit's [`CommitInfo::refs`] is populated with any branch / tag /
@@ -110,12 +130,7 @@ pub fn cherry_pick_commit(workdir: &std::path::Path, oid_str: &str) -> anyhow::R
 pub fn list_commits(repo: &Repository, max_count: usize) -> Result<Vec<CommitInfo>> {
     let ref_map = build_ref_map(repo);
 
-    let mut revwalk = repo.revwalk().context("failed to create revwalk")?;
-    // Push ALL refs so branches, tags, and remotes appear in the graph
-    // (not just commits reachable from HEAD).
-    revwalk
-        .push_head()
-        .context("failed to push HEAD to revwalk")?;
+    let mut revwalk = head_revwalk(repo)?;
     if let Ok(refs) = repo.references() {
         for r in refs.flatten() {
             if let Some(oid) = r.target() {
@@ -123,9 +138,6 @@ pub fn list_commits(repo: &Repository, max_count: usize) -> Result<Vec<CommitInf
             }
         }
     }
-    revwalk
-        .set_sorting(git2::Sort::TIME | git2::Sort::TOPOLOGICAL)
-        .context("failed to set revwalk sorting")?;
 
     let mut commits = Vec::with_capacity(max_count.min(256));
     for oid_result in revwalk {
@@ -247,6 +259,16 @@ mod tests {
         }
 
         (dir, repo)
+    }
+
+    #[test]
+    fn list_commits_keeps_other_branches_with_unborn_head() {
+        let (_dir, repo) = setup_repo_with_commit();
+        repo.set_head("refs/heads/orphan").unwrap();
+
+        let commits = list_commits(&repo, 10).unwrap();
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].summary, "initial commit");
     }
 
     #[test]

@@ -209,6 +209,17 @@ mod tests {
     }
 
     #[test]
+    fn load_repo_snapshot_with_unborn_head() {
+        let dir = TempDir::new().unwrap();
+        let repo = init_repo(dir.path()).unwrap();
+        repo.set_head("refs/heads/main").unwrap();
+
+        let snapshot = load_repo_snapshot(dir.path()).unwrap();
+        assert!(snapshot.commits.is_empty());
+        assert!(snapshot.graph_rows.is_empty());
+    }
+
+    #[test]
     fn load_repo_snapshot_returns_all_fields() {
         let dir = tempfile::tempdir().unwrap();
         {

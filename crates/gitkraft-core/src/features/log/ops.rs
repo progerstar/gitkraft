@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use git2::Repository;
 
 use crate::features::commits::CommitInfo;
-use crate::features::commits::ops::build_ref_map;
+use crate::features::commits::ops::{build_ref_map, head_revwalk};
 
 /// Retrieve the commit log, optionally filtered by author and/or message
 /// substring. Each commit's [`CommitInfo::refs`] is populated with branch /
@@ -17,11 +17,7 @@ pub fn get_log(
 ) -> Result<Vec<CommitInfo>> {
     let ref_map = build_ref_map(repo);
 
-    let mut revwalk = repo.revwalk().context("failed to create revwalk")?;
-    revwalk.push_head().context("failed to push HEAD")?;
-    revwalk
-        .set_sorting(git2::Sort::TIME | git2::Sort::TOPOLOGICAL)
-        .context("failed to set sorting")?;
+    let revwalk = head_revwalk(repo)?;
 
     let author_lower = filter_author.map(|s| s.to_lowercase());
     let message_lower = filter_message.map(|s| s.to_lowercase());
@@ -72,11 +68,7 @@ pub fn get_log(
 pub fn search_commits(repo: &Repository, query: &str, max_count: usize) -> Result<Vec<CommitInfo>> {
     let needle = query.to_lowercase();
 
-    let mut revwalk = repo.revwalk().context("failed to create revwalk")?;
-    revwalk.push_head().context("failed to push HEAD")?;
-    revwalk
-        .set_sorting(git2::Sort::TIME | git2::Sort::TOPOLOGICAL)
-        .context("failed to set sorting")?;
+    let revwalk = head_revwalk(repo)?;
 
     let mut results = Vec::with_capacity(max_count.min(256));
 
@@ -119,11 +111,7 @@ pub fn file_history(
     file_path: &str,
     max_count: usize,
 ) -> Result<Vec<CommitInfo>> {
-    let mut revwalk = repo.revwalk().context("failed to create revwalk")?;
-    revwalk.push_head().context("failed to push HEAD")?;
-    revwalk
-        .set_sorting(git2::Sort::TIME | git2::Sort::TOPOLOGICAL)
-        .context("failed to set sorting")?;
+    let revwalk = head_revwalk(repo)?;
 
     let mut results = Vec::new();
 
@@ -222,6 +210,16 @@ mod tests {
         }
 
         (dir, repo)
+    }
+
+    #[test]
+    fn history_is_empty_with_unborn_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repository::init(dir.path()).unwrap();
+
+        assert!(get_log(&repo, 10, None, None).unwrap().is_empty());
+        assert!(search_commits(&repo, "test", 10).unwrap().is_empty());
+        assert!(file_history(&repo, "a.txt", 10).unwrap().is_empty());
     }
 
     #[test]

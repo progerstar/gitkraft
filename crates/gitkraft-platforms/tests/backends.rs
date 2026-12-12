@@ -2,9 +2,9 @@
 
 use gitkraft_platforms::http::Method;
 use gitkraft_platforms::model::{
-    ActivityKind, Board, BoardCard, BoardColumn, ChecksState, ItemState, ListQuery, MergeMethod,
-    MergeOptions, MergeOutcome, MergeTiming, NotificationReason, ReviewVerdict, StateFilter,
-    SubjectKind, UpdateStyle,
+    ActivityKind, Board, BoardCard, BoardColumn, ChecksState, DraftComment, ItemState, ListQuery,
+    MergeMethod, MergeOptions, MergeOutcome, MergeTiming, NewPullRequest, NotificationReason,
+    ReviewVerdict, StateFilter, SubjectKind, UpdateStyle,
 };
 use gitkraft_platforms::testing::FakeClient;
 use gitkraft_platforms::{Account, Backend, ItemKind, PlatformError, PlatformKind, RepoId, Secret};
@@ -1794,5 +1794,287 @@ async fn cards_are_created_and_ordered_on_github_and_created_on_gitlab() {
         sent.contains("\"title\":\"Idea\"")
             && sent.contains(&format!("\"labels\":\"{}\"", board.columns[1].name)),
         "{sent}"
+    );
+}
+
+#[tokio::test]
+async fn github_creates_an_issue_and_a_draft_pull_request() {
+    let fake = FakeClient::new();
+    fake.push_json(
+        "https://api.github.com/repos/o/r/issues",
+        r#"{"number":7,"title":"Broken","state":"open","body":"it breaks"}"#,
+    );
+    fake.push_json(
+        "https://api.github.com/repos/o/r/pulls",
+        r#"{"number":8,"title":"Fix","state":"open","draft":true,"head":{"ref":"fix"},"base":{"ref":"main"}}"#,
+    );
+    let b = github(&fake);
+    let issue = b
+        .create_issue(&repo(), "  Broken ", "it breaks")
+        .await
+        .expect("issue");
+    assert_eq!((issue.number, issue.title.as_str()), (7, "Broken"));
+    let pr = b
+        .create_pull_request(
+            &repo(),
+            &NewPullRequest {
+                title: "Fix".into(),
+                body: "b".into(),
+                head: "fix".into(),
+                base: "main".into(),
+                draft: true,
+            },
+        )
+        .await
+        .expect("pr");
+    assert_eq!(pr.number, 8);
+    let sent = fake.requests();
+    let body = |i: usize| {
+        String::from_utf8_lossy(sent[i].body.as_deref().unwrap_or_default()).into_owned()
+    };
+    assert_eq!(body(0), r#"{"body":"it breaks","title":"Broken"}"#);
+    assert!(body(1).contains(r#""draft":true"#) && body(1).contains(r#""head":"fix""#));
+}
+
+#[tokio::test]
+async fn gitea_marks_a_draft_by_title_and_gitlab_uses_its_own_fields() {
+    let fake = FakeClient::new();
+    fake.push_json(
+        "https://codeberg.org/api/v1/repos/o/r/pulls",
+        r#"{"number":3,"title":"WIP: Fix","state":"open"}"#,
+    );
+    fake.push_json(
+        "https://gitlab.com/api/v4/projects/g%2Fs%2Fp/issues",
+        r#"{"iid":4,"title":"T","state":"opened"}"#,
+    );
+    fake.push_json(
+        "https://gitlab.com/api/v4/projects/g%2Fs%2Fp/merge_requests",
+        r#"{"iid":5,"title":"Draft: Fix","state":"opened"}"#,
+    );
+    let new = NewPullRequest {
+        title: "Fix".into(),
+        head: "fix".into(),
+        base: "main".into(),
+        draft: true,
+        ..NewPullRequest::default()
+    };
+    gitea(&fake)
+        .create_pull_request(&RepoId::new("codeberg.org", "o", "r"), &new)
+        .await
+        .expect("gitea pr");
+    let lab = RepoId::new("gitlab.com", "g/s", "p");
+    let i = gitlab(&fake)
+        .create_issue(&lab, "T", "d")
+        .await
+        .expect("gitlab issue");
+    assert_eq!(i.number, 4);
+    let m = gitlab(&fake)
+        .create_pull_request(&lab, &new)
+        .await
+        .expect("gitlab mr");
+    assert_eq!(m.number, 5);
+    let sent = fake.requests();
+    let body = |i: usize| {
+        String::from_utf8_lossy(sent[i].body.as_deref().unwrap_or_default()).into_owned()
+    };
+    assert!(body(0).contains(r#""title":"WIP: Fix""#));
+    assert!(body(1).contains(r#""description":"d""#));
+    assert!(body(2).contains(r#""source_branch":"fix""#) && body(2).contains("Draft: Fix"));
+}
+
+#[tokio::test]
+async fn an_empty_title_or_identical_branches_are_refused_before_any_request() {
+    let fake = FakeClient::new();
+    let b = github(&fake);
+    assert!(b.create_issue(&repo(), "   ", "x").await.is_err());
+    let same = NewPullRequest {
+        title: "t".into(),
+        head: "main".into(),
+        base: "main".into(),
+        ..NewPullRequest::default()
+    };
+    assert!(b.create_pull_request(&repo(), &same).await.is_err());
+    assert!(
+        b.create_pull_request(&repo(), &NewPullRequest::default())
+            .await
+            .is_err()
+    );
+    assert!(fake.requests().is_empty());
+}
+
+#[tokio::test]
+async fn github_threads_come_with_resolved_state_and_are_answered_and_resolved_by_graphql() {
+    use gitkraft_platforms::diffpos::Side;
+    let fake = FakeClient::new();
+    fake.push_json(
+        "https://api.github.com/graphql",
+        r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[
+        {"id":"T1","isResolved":false,"isOutdated":false,"path":"src/a.rs","line":12,"originalLine":12,"diffSide":"RIGHT",
+         "comments":{"nodes":[{"databaseId":1,"body":"why?","createdAt":"2024-01-01T00:00:00Z","author":{"login":"bob","avatarUrl":null}},
+                              {"databaseId":2,"body":"because","createdAt":"2024-01-02T00:00:00Z","author":{"login":"ann","avatarUrl":null}}]}},
+        {"id":"T2","isResolved":true,"isOutdated":true,"path":"b.rs","line":null,"originalLine":3,"diffSide":"LEFT","comments":{"nodes":[]}}]}}}}}"#,
+    );
+    fake.push_json("https://api.github.com/graphql", r#"{"data":{}}"#);
+    fake.push_json("https://api.github.com/graphql", r#"{"data":{}}"#);
+    let b = github(&fake);
+    let t = b.review_threads(&repo(), 7).await.expect("threads");
+    assert_eq!(t.len(), 2);
+    assert_eq!(
+        (t[0].path.as_str(), t[0].line, t[0].side),
+        ("src/a.rs", Some(12), Side::New)
+    );
+    assert_eq!(t[0].comments.len(), 2);
+    assert_eq!(t[0].comments[1].author.login, "ann");
+    assert!(!t[0].resolved && t[1].resolved && t[1].outdated);
+    assert_eq!(
+        (t[1].line, t[1].side),
+        (Some(3), Side::Old),
+        "falls back to the original line"
+    );
+    b.reply_in_thread(&repo(), 7, &t[0], "thanks")
+        .await
+        .expect("reply");
+    b.set_thread_resolved(&repo(), 7, &t[0], true)
+        .await
+        .expect("resolve");
+    let sent = fake.requests();
+    let body = |i: usize| {
+        String::from_utf8_lossy(sent[i].body.as_deref().unwrap_or_default()).into_owned()
+    };
+    assert!(
+        body(1).contains("addPullRequestReviewThreadReply")
+            && body(1).contains("\"T1\"")
+            && body(1).contains("thanks")
+    );
+    assert!(body(2).contains("resolveReviewThread") && !body(2).contains("unresolve"));
+    assert!(
+        b.reply_in_thread(&repo(), 7, &t[0], "  ").await.is_err(),
+        "empty reply refused"
+    );
+}
+
+#[tokio::test]
+async fn gitlab_discussions_become_threads_and_are_answered_and_resolved() {
+    use gitkraft_platforms::diffpos::Side;
+    let fake = FakeClient::new();
+    let lab = RepoId::new("gitlab.com", "g", "p");
+    fake.push_json(
+        "https://gitlab.com/api/v4/projects/g%2Fp/merge_requests/3/discussions?per_page=100",
+        r#"[
+        {"id":"d1","notes":[
+          {"id":1,"author":{"username":"bob"},"body":"fix","system":false,"created_at":"2024-01-01T00:00:00Z","resolvable":true,"resolved":true,
+           "position":{"new_path":"a.rs","old_path":"a.rs","new_line":4,"old_line":null}},
+          {"id":2,"author":{"username":"ann"},"body":"done","system":false,"resolvable":true,"resolved":true}]},
+        {"id":"d2","notes":[{"id":3,"author":{"username":"bob"},"body":"general","system":false}]},
+        {"id":"d3","notes":[{"id":4,"author":{"username":"bob"},"body":"old","system":false,"resolvable":true,"resolved":false,
+           "position":{"old_path":"z.rs","new_path":"z.rs","old_line":9}}]}]"#,
+    );
+    fake.push_status(
+        "https://gitlab.com/api/v4/projects/g%2Fp/merge_requests/3/discussions/d3/notes",
+        201,
+        "{}",
+    );
+    fake.push_status(
+        "https://gitlab.com/api/v4/projects/g%2Fp/merge_requests/3/discussions/d3",
+        200,
+        "{}",
+    );
+    let b = gitlab(&fake);
+    let t = b.review_threads(&lab, 3).await.expect("threads");
+    assert_eq!(t.len(), 2, "a plain note is not a line thread");
+    assert!(t[0].resolved && !t[1].resolved);
+    assert_eq!((t[0].line, t[0].comments.len()), (Some(4), 2));
+    assert_eq!((t[1].line, t[1].side), (Some(9), Side::Old));
+    b.reply_in_thread(&lab, 3, &t[1], "ok")
+        .await
+        .expect("reply");
+    b.set_thread_resolved(&lab, 3, &t[1], true)
+        .await
+        .expect("resolve");
+    let sent = fake.requests();
+    assert_eq!(sent[2].method, Method::Put);
+    assert!(
+        String::from_utf8_lossy(sent[2].body.as_deref().unwrap_or_default())
+            .contains("\"resolved\":true")
+    );
+}
+
+#[tokio::test]
+async fn gitea_groups_review_comments_by_line_and_cannot_resolve() {
+    let fake = FakeClient::new();
+    let cb = RepoId::new("codeberg.org", "o", "r");
+    fake.push_json(
+        "https://codeberg.org/api/v1/repos/o/r/pulls/2/reviews",
+        r#"[{"id":10},{"id":11}]"#,
+    );
+    fake.push_json("https://codeberg.org/api/v1/repos/o/r/pulls/2/reviews/10/comments",
+        r#"[{"id":1,"user":{"login":"a"},"body":"x","path":"f.rs","position":5,"created_at":"2024-01-01T00:00:00Z"}]"#);
+    fake.push_json("https://codeberg.org/api/v1/repos/o/r/pulls/2/reviews/11/comments",
+        r#"[{"id":2,"user":{"login":"b"},"body":"y","path":"f.rs","position":5,"created_at":"2024-01-02T00:00:00Z","resolver":{"login":"b"}},
+            {"id":3,"user":{"login":"b"},"body":"z","path":"f.rs","position":0,"original_position":2}]"#);
+    let b = gitea(&fake);
+    let t = b.review_threads(&cb, 2).await.expect("threads");
+    assert_eq!(t.len(), 2);
+    assert_eq!(t[0].comments.len(), 2, "same file and line is one thread");
+    assert_eq!(t[1].line, Some(2));
+    let err = b
+        .set_thread_resolved(&cb, 2, &t[0], true)
+        .await
+        .expect_err("unsupported");
+    assert!(matches!(err, PlatformError::Unsupported(_)));
+}
+
+#[tokio::test]
+async fn a_review_goes_out_with_its_line_comments_in_one_request_on_github_and_gitea() {
+    use gitkraft_platforms::diffpos::{Anchor, Side};
+    let fake = FakeClient::new();
+    fake.push_json(
+        "https://api.github.com/repos/o/r/pulls/7",
+        r#"{"number":7,"head":{"sha":"abc"}}"#,
+    );
+    fake.push_json("https://api.github.com/repos/o/r/pulls/7/reviews", "{}");
+    let c = vec![
+        DraftComment {
+            at: Anchor {
+                path: "a.rs".into(),
+                line: 3,
+                side: Side::New,
+            },
+            body: "one".into(),
+        },
+        DraftComment {
+            at: Anchor {
+                path: "a.rs".into(),
+                line: 9,
+                side: Side::Old,
+            },
+            body: "two".into(),
+        },
+    ];
+    github(&fake)
+        .submit_review_with_comments(&repo(), 7, ReviewVerdict::RequestChanges, "see inline", &c)
+        .await
+        .expect("review");
+    let sent = fake.requests();
+    let body = String::from_utf8_lossy(sent[1].body.as_deref().unwrap_or_default()).into_owned();
+    for n in [
+        "REQUEST_CHANGES",
+        "see inline",
+        "\"commit_id\":\"abc\"",
+        "\"side\":\"LEFT\"",
+        "\"line\":9",
+        "\"RIGHT\"",
+    ] {
+        assert!(body.contains(n), "missing {n} in {body}");
+    }
+    let bad = vec![DraftComment {
+        at: c[0].at.clone(),
+        body: " ".into(),
+    }];
+    assert!(
+        github(&fake)
+            .submit_review_with_comments(&repo(), 7, ReviewVerdict::Comment, "", &bad)
+            .await
+            .is_err()
     );
 }

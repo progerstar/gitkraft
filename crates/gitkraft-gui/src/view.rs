@@ -48,6 +48,9 @@ impl GitKraft {
 
         // ── Tab bar (always visible) ──────────────────────────────────────
         let tab_bar = widgets::tab_bar::view(self);
+        let ai = self
+            .show_ai_settings
+            .then(|| widgets::ai_settings::view(self));
 
         if !self.has_repo() {
             // Show the tab bar above the welcome screen so users can
@@ -76,7 +79,7 @@ impl GitKraft {
             return with_overlays(
                 theme::backdrop(self.current_theme_index),
                 welcome_screen,
-                [about],
+                [ai, about],
             );
         }
 
@@ -289,11 +292,14 @@ impl GitKraft {
             iced::widget::stack![backdrop, positioned].into()
         });
 
+        let sheet = self
+            .branch_sheet_open
+            .then(|| widgets::branch_sheet::overlay(self));
         let about = self.show_about.then(|| widgets::about::view(self));
         with_overlays(
             theme::backdrop(self.current_theme_index),
             ma,
-            [search, branch_popup, menu, about],
+            [search, branch_popup, menu, sheet, ai, about],
         )
     }
 }
@@ -354,10 +360,13 @@ fn status_bar_view(state: &GitKraft) -> Element<'_, Message> {
     .clip(true);
 
     let branch_info: Element<'_, Message> = if let Some(ref branch) = tab.current_branch {
-        let icon = icon!(icons::GIT_BRANCH, 12, c.accent);
-        let label = text(branch.as_str()).size(12).color(c.text_primary);
-        row![icon, Space::new().width(4), label]
-            .align_y(Alignment::Center)
+        // A quiet icon and the branch name; a click opens the branch sheet.
+        let icon = icon!(icons::GIT_BRANCH, 12, c.muted);
+        let label = text(branch.as_str()).size(12).color(c.text_secondary);
+        iced::widget::button(row![icon, Space::new().width(4), label].align_y(Alignment::Center))
+            .padding([0, 4])
+            .style(theme::ghost_button)
+            .on_press(Message::ToggleBranchSheet)
             .into()
     } else {
         Space::new().into()
@@ -1891,6 +1900,8 @@ mod tests {
             }));
             assert!(keeps(|s| s.search_visible = true));
             assert!(keeps(|s| s.show_about = true));
+            assert!(keeps(|s| s.branch_sheet_open = true));
+            assert!(keeps(|s| s.show_ai_settings = true));
             assert!(keeps(|s| {
                 s.active_tab_mut().error_message = Some("boom".into());
             }));

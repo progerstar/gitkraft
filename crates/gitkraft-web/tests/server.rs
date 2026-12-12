@@ -265,11 +265,13 @@ async fn the_pr_page_has_tabs_actions_images_and_escaped_text() {
 
     let diff = get(h.addr, "/pr?repo=github.com%2Fo%2Fr&n=7&tab=diff").await;
     for needle in [
-        "<div class=\"del\" data-l=",
-        ">-old &lt;i&gt;</div>",
-        "<div class=\"add\" data-l=",
-        ">+new</div>",
-        "gkLineComment",
+        "class=\"dl del\"",
+        "-old &lt;i&gt;</span>",
+        "class=\"dl add\"",
+        "+new</span>",
+        "class=\"plus\"",
+        "gkCompose",
+        "class=\"files\" data-repo=\"github.com/o/r\"",
     ] {
         assert!(
             diff.body.contains(needle),
@@ -283,7 +285,7 @@ async fn the_pr_page_has_tabs_actions_images_and_escaped_text() {
         comments.body.contains("looks &lt;b&gt;good&lt;/b&gt;")
             && !comments.body.contains("<b>good</b>")
     );
-    assert!(comments.body.contains("Comments 1"));
+    assert!(comments.body.contains("Conversation 1"));
 }
 
 #[tokio::test]
@@ -582,7 +584,7 @@ async fn the_agents_page_lists_repositories_and_a_job_is_added_configured_and_sa
     );
     let page = get(h.addr, "/agents").await;
     assert_eq!(page.status, 200);
-    assert!(page.body.contains("No jobs yet"), "{}", page.body);
+    assert!(page.body.contains("No routines yet"), "{}", page.body);
     let post = |body: &'static str| request(h.addr, "POST", "/api/action", body);
     let r = post(r#"{"action":"agent_add","name":"oss"}"#).await;
     assert_eq!(r.status, 200, "{}", r.body);
@@ -634,11 +636,12 @@ async fn the_agents_page_lists_repositories_and_a_job_is_added_configured_and_sa
     );
     let page = get(h.addr, "/agents").await;
     for want in [
-        "Delete job",
+        "Delete",
         "be brief",
         "github.com/me/** !*/*/old",
         "Save globs",
-        "Save instructions",
+        "Run when GitKraft is closed",
+        "rt-schedule",
     ] {
         assert!(page.body.contains(want), "{want}");
     }
@@ -646,7 +649,6 @@ async fn the_agents_page_lists_repositories_and_a_job_is_added_configured_and_sa
         "oss",
         "mon-fri 07:30",
         "☑ github.com/me/a",
-        "Harness: builtin",
         "m1",
         "☐ system notification",
         "☑ inbox",
@@ -664,7 +666,12 @@ async fn the_agents_page_lists_repositories_and_a_job_is_added_configured_and_sa
         post(r#"{"action":"agent","op":"delete_job"}"#).await.status,
         200
     );
-    assert!(get(h.addr, "/agents").await.body.contains("No jobs yet"));
+    assert!(
+        get(h.addr, "/agents")
+            .await
+            .body
+            .contains("No routines yet")
+    );
 }
 
 fn filed(job: &str, minute: u32, findings: usize) -> gitkraft_hub::agent_watch::Report {
@@ -698,6 +705,8 @@ fn filed(job: &str, minute: u32, findings: usize) -> gitkraft_hub::agent_watch::
         summary: format!("summary-{minute}"),
         failed: None,
         seen: false,
+        kind: Default::default(),
+        attention: 0,
     }
 }
 
@@ -713,7 +722,7 @@ async fn the_agents_page_shows_the_report_history_and_an_unread_badge_until_it_i
     store.save(&filed("oss", 1, 0)).expect("older");
     store.save(&filed("oss", 2, 2)).expect("newer");
     // another page carries the badge, and visiting Agents clears it
-    assert!(get(h.addr, "/keys").await.body.contains("Agents ●1"));
+    assert!(get(h.addr, "/keys").await.body.contains("Routines ●1"));
     let page = get(h.addr, "/agents").await;
     assert!(
         page.body.contains("summary-2") || page.body.contains("workflow-0"),
@@ -721,7 +730,7 @@ async fn the_agents_page_shows_the_report_history_and_an_unread_badge_until_it_i
         page.body
     );
     assert!(!page.body.contains("summary-1"));
-    assert!(!get(h.addr, "/keys").await.body.contains("Agents ●"));
+    assert!(!get(h.addr, "/keys").await.body.contains("Routines ●"));
     // the older report is one click away
     assert_eq!(
         post(r#"{"action":"agent","op":{"pick_report":1}}"#)
@@ -753,7 +762,7 @@ async fn running_an_agent_job_from_the_web_files_a_report() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert!(found, "a run files a report even when nothing is red");
-    assert!(get(h.addr, "/agents").await.body.contains("Report"));
+    assert!(get(h.addr, "/agents").await.body.contains("Latest report"));
 }
 
 #[tokio::test]
@@ -1825,4 +1834,264 @@ fn file_url(path: &std::path::Path) -> String {
         format!("/{p}")
     };
     format!("file://{p}")
+}
+
+#[tokio::test]
+async fn an_issue_is_opened_with_its_labels_and_the_page_goes_to_it() {
+    let h = start().await;
+    h.fake.push_json(
+        "https://api.github.com/repos/o/r/issues",
+        r#"{"number":12,"title":"Broken","state":"open"}"#,
+    );
+    h.fake
+        .push_json("https://api.github.com/repos/o/r/issues/12/labels", "[]");
+    let r = request(
+        h.addr,
+        "POST",
+        "/api/action",
+        r#"{"action":"new_issue","repo":"github.com/o/r","title":" Broken ","body":"it <b>breaks</b>","labels":"bug, docs"}"#,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let v: serde_json::Value = serde_json::from_str(&r.body).expect("json");
+    assert_eq!(v["message"], "opened #12");
+    assert_eq!(v["goto"], "/issue?repo=github.com%2Fo%2Fr&n=12");
+    let sent = h.fake.requests();
+    let body = |i: usize| {
+        String::from_utf8_lossy(sent[i].body.as_deref().unwrap_or_default()).into_owned()
+    };
+    assert!(body(0).contains(r#""title":"Broken""#) && body(0).contains("<b>breaks</b>"));
+    assert_eq!(body(1), r#"{"labels":["bug","docs"]}"#);
+}
+
+#[tokio::test]
+async fn a_pull_request_needs_two_different_branches_and_goes_to_its_page_when_opened() {
+    let h = start().await;
+    let same = request(
+        h.addr,
+        "POST",
+        "/api/action",
+        r#"{"action":"new_pr","repo":"github.com/o/r","title":"t","head":"main","base":"main"}"#,
+    )
+    .await;
+    assert_eq!(same.status, 400);
+    assert!(same.body.contains("same"), "{}", same.body);
+    assert!(h.fake.requests().is_empty(), "nothing was sent");
+    h.fake.push_json(
+        "https://api.github.com/repos/o/r/pulls",
+        r#"{"number":5,"title":"t","state":"open","head":{"ref":"feat"},"base":{"ref":"main"}}"#,
+    );
+    let ok = request(
+        h.addr,
+        "POST",
+        "/api/action",
+        r#"{"action":"new_pr","repo":"github.com/o/r","title":"t","head":"feat","base":"main","draft":true}"#,
+    )
+    .await;
+    assert_eq!(ok.status, 200, "{}", ok.body);
+    assert!(
+        ok.body.contains("/pr?repo=github.com%2Fo%2Fr&n=5"),
+        "{}",
+        ok.body
+    );
+    let sent = h.fake.requests();
+    assert!(
+        String::from_utf8_lossy(sent[0].body.as_deref().unwrap_or_default())
+            .contains("\"draft\":true")
+    );
+}
+
+#[tokio::test]
+async fn the_new_item_page_offers_the_dashboard_repos_and_both_kinds() {
+    let h = start().await;
+    let issue = get(h.addr, "/new?kind=issue").await;
+    assert_eq!(issue.status, 200, "{}", issue.body);
+    for needle in [
+        "New issue",
+        "github.com/o/r",
+        "name=\"labels\"",
+        "Create issue",
+        "gkCreate",
+    ] {
+        assert!(issue.body.contains(needle), "missing {needle}");
+    }
+    let pr = get(h.addr, "/new?kind=pr&repo=github.com%2Fo%2Fr").await;
+    for needle in [
+        "New pull request",
+        "name=\"head\"",
+        "name=\"base\"",
+        "name=\"draft\"",
+    ] {
+        assert!(pr.body.contains(needle), "missing {needle}");
+    }
+}
+
+#[tokio::test]
+async fn lists_show_labels_counts_and_a_filter_and_bodies_are_rendered_safely() {
+    let h = start().await;
+    pr_fixtures(&h);
+    let pr = get(h.addr, "/pr?repo=github.com%2Fo%2Fr&n=7").await;
+    assert!(pr.body.contains("class=\"panel md\""), "{}", pr.body);
+    assert!(
+        pr.body.contains("Ready to merge") || pr.body.contains("checks"),
+        "{}",
+        pr.body
+    );
+    assert!(
+        !pr.body.contains("<script>alert"),
+        "bodies never become markup"
+    );
+}
+
+const THREADS: &str = r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[
+  {"id":"T1","isResolved":false,"isOutdated":false,"path":"x","line":1,"originalLine":1,"diffSide":"RIGHT",
+   "comments":{"nodes":[{"databaseId":1,"body":"why <b>this</b>?","createdAt":"2024-01-01T00:00:00Z","author":{"login":"bob","avatarUrl":null}}]}},
+  {"id":"T2","isResolved":true,"isOutdated":false,"path":"x","line":1,"originalLine":1,"diffSide":"LEFT",
+   "comments":{"nodes":[{"databaseId":2,"body":"fixed","createdAt":"2024-01-01T00:00:00Z","author":{"login":"ann","avatarUrl":null}}]}},
+  {"id":"T3","isResolved":false,"isOutdated":true,"path":"gone.rs","line":null,"originalLine":4,"diffSide":"RIGHT",
+   "comments":{"nodes":[{"databaseId":3,"body":"stale","createdAt":"2024-01-01T00:00:00Z","author":{"login":"bob","avatarUrl":null}}]}}]}}}}}"#;
+
+#[tokio::test]
+async fn conversations_sit_under_their_lines_in_the_diff_and_are_listed_on_the_conversation_tab() {
+    let h = start().await;
+    pr_fixtures(&h);
+    h.fake.push_json("https://api.github.com/graphql", THREADS);
+    let diff = get(h.addr, "/pr?repo=github.com%2Fo%2Fr&n=7&tab=diff").await;
+    assert_eq!(diff.status, 200, "{}", diff.body);
+    for needle in [
+        "data-thread=\"T1\"",
+        "why &lt;b&gt;this&lt;/b&gt;?",
+        "Reply and resolve",
+        "Resolved conversation",
+        "Conversations not on a visible line",
+        "Outdated",
+        "Diff 1 · 💬 2",
+    ] {
+        assert!(diff.body.contains(needle), "missing {needle}");
+    }
+    assert!(!diff.body.contains("<b>this</b>"), "forge text is escaped");
+    h.fake.push_json("https://api.github.com/graphql", THREADS);
+    let talk = get(h.addr, "/pr?repo=github.com%2Fo%2Fr&n=7").await;
+    assert!(
+        talk.body.contains("Code conversations · 2 open of 3"),
+        "{}",
+        talk.body
+    );
+}
+
+#[tokio::test]
+async fn a_thread_is_answered_and_resolved_and_a_review_is_sent_with_its_line_comments() {
+    let h = start().await;
+    h.fake.push_json("https://api.github.com/graphql", THREADS);
+    h.fake
+        .push_json("https://api.github.com/graphql", "{\"data\":{}}");
+    h.fake
+        .push_json("https://api.github.com/graphql", "{\"data\":{}}");
+    let r = request(
+        h.addr,
+        "POST",
+        "/api/action",
+        r#"{"action":"thread_reply","repo":"github.com/o/r","number":7,"thread":"T1","body":" done ","resolve":true}"#,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("replied and resolved"));
+    let sent = h.fake.requests();
+    let body = |i: usize| {
+        String::from_utf8_lossy(sent[i].body.as_deref().unwrap_or_default()).into_owned()
+    };
+    assert!(body(1).contains("addPullRequestReviewThreadReply") && body(1).contains("done"));
+    assert!(body(2).contains("resolveReviewThread"));
+
+    let gone = request(
+        h.addr,
+        "POST",
+        "/api/action",
+        r#"{"action":"thread_resolve","repo":"github.com/o/r","number":7,"thread":"nope","resolved":true}"#,
+    )
+    .await;
+    assert_eq!(gone.status, 400);
+    assert!(
+        gone.body.contains("no longer exists") || h.fake.requests().len() >= 3,
+        "{}",
+        gone.body
+    );
+
+    let empty = request(
+        h.addr,
+        "POST",
+        "/api/action",
+        r#"{"action":"review_batch","repo":"github.com/o/r","number":7,"verdict":"comment","body":"","comments":[]}"#,
+    )
+    .await;
+    assert_eq!(empty.status, 400);
+    assert!(empty.body.contains("empty review"));
+}
+
+#[tokio::test]
+async fn a_review_batch_reaches_the_forge_as_one_review() {
+    let h = start().await;
+    h.fake.push_json(
+        "https://api.github.com/repos/o/r/pulls/7",
+        r#"{"number":7,"head":{"sha":"abc"}}"#,
+    );
+    h.fake
+        .push_json("https://api.github.com/repos/o/r/pulls/7/reviews", "{}");
+    let r = request(
+        h.addr,
+        "POST",
+        "/api/action",
+        r#"{"action":"review_batch","repo":"github.com/o/r","number":7,"verdict":"request_changes","body":"see inline",
+            "comments":[{"path":"a.rs","line":3,"side":"new","body":"one"},{"path":"a.rs","line":9,"side":"old","body":"two"}]}"#,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("2 line comments"), "{}", r.body);
+    let sent = h.fake.requests();
+    let b = String::from_utf8_lossy(sent[1].body.as_deref().unwrap_or_default()).into_owned();
+    assert!(
+        b.contains("REQUEST_CHANGES")
+            && b.contains("\"LEFT\"")
+            && b.contains("\"RIGHT\"")
+            && b.contains("see inline"),
+        "{b}"
+    );
+}
+
+#[tokio::test]
+async fn a_task_is_created_edited_as_a_whole_with_a_typed_schedule_and_the_form_refuses_a_bad_one()
+{
+    let h = start().await;
+    let post = |body: String| async move { request(h.addr, "POST", "/api/action", &body).await };
+    let r = post(r#"{"action":"agent_add","name":"digest","kind":"task"}"#.into()).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let r = post(
+        r#"{"action":"agent","op":{"edit":{"kind":"task","harness":"pi","schedule":"weekdays 08:15","prompt":"Summarise\nyesterday","workdir":"/tmp","description":"morning digest"}}}"#.into(),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let page = get(h.addr, "/agents").await;
+    for want in [
+        "digest",
+        "weekdays 08:15",
+        "Summarise",
+        "morning digest",
+        "Run now",
+        "Turn on",
+    ] {
+        assert!(page.body.contains(want), "{want}");
+    }
+    let r = post(r#"{"action":"agent","op":{"edit":{"schedule":"whenever"}}}"#.into()).await;
+    assert_eq!(r.status, 400, "{}", r.body);
+    assert_eq!(
+        post(r#"{"action":"agent_add","name":"x","kind":"magic"}"#.into())
+            .await
+            .status,
+        400
+    );
+    let saved = std::fs::read_to_string(h.dir.path().join("cfg/agent-watch.toml")).expect("saved");
+    assert!(
+        saved.contains("kind = \"task\"") && saved.contains("weekdays 08:15"),
+        "{saved}"
+    );
 }

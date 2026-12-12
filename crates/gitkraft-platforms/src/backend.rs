@@ -8,8 +8,9 @@ use crate::gitlab::{GitLab, ItemKind};
 use crate::http::HttpClient;
 use crate::model::{
     ActivityDay, Board, BoardCard, BoardColumn, Capabilities, Comment, DayActivity, Discussion,
-    DiscussionDetail, Issue, ListQuery, MergeMethod, MergeOptions, MergeOutcome, Notification,
-    PullRequest, Review, ReviewVerdict, StateFilter, UpdateStyle, User, WikiContent, WikiPage,
+    DiscussionDetail, DraftComment, Issue, ListQuery, MergeMethod, MergeOptions, MergeOutcome,
+    Notification, PullRequest, Review, ReviewThread, ReviewVerdict, StateFilter, UpdateStyle, User,
+    WikiContent, WikiPage,
 };
 use crate::platform::{PlatformKind, RepoId};
 use gitkraft_settings::dashboard::Involvement;
@@ -188,6 +189,43 @@ impl<C: HttpClient> Backend<C> {
         }
     }
 
+    /// Opens an issue (labels go on afterwards through [`Self::edit_labels`]: Gitea wants ids at
+    /// creation, GitHub names).
+    pub async fn create_issue(&self, repo: &RepoId, title: &str, body: &str) -> Result<Issue> {
+        if title.trim().is_empty() {
+            return Err(PlatformError::Unsupported("an issue needs a title"));
+        }
+        match self {
+            Self::GitHubLike(b) => b.create_issue(repo, title.trim(), body).await,
+            Self::GitLab(b) => b.create_issue(repo, title.trim(), body).await,
+        }
+    }
+
+    /// Opens a pull (merge) request from `new.head` into `new.base`.
+    pub async fn create_pull_request(
+        &self,
+        repo: &RepoId,
+        new: &crate::model::NewPullRequest,
+    ) -> Result<PullRequest> {
+        if new.title.trim().is_empty() {
+            return Err(PlatformError::Unsupported("a pull request needs a title"));
+        }
+        if new.head.trim().is_empty() || new.base.trim().is_empty() {
+            return Err(PlatformError::Unsupported(
+                "a pull request needs a source and a target branch",
+            ));
+        }
+        if new.head == new.base {
+            return Err(PlatformError::Unsupported(
+                "source and target branch are the same",
+            ));
+        }
+        match self {
+            Self::GitHubLike(b) => b.create_pull_request(repo, new).await,
+            Self::GitLab(b) => b.create_pull_request(repo, new).await,
+        }
+    }
+
     /// Every repository the account can see, private ones included.
     pub async fn list_repositories(&self) -> Result<Vec<crate::model::RepoInfo>> {
         match self {
@@ -302,6 +340,72 @@ impl<C: HttpClient> Backend<C> {
         match self {
             Self::GitHubLike(b) => b.comment_on_line(repo, number, at, body).await,
             Self::GitLab(b) => b.comment_on_line(repo, number, at, body).await,
+        }
+    }
+
+    /// The conversations on the lines of a pull request, with their state.
+    pub async fn review_threads(&self, repo: &RepoId, number: u64) -> Result<Vec<ReviewThread>> {
+        match self {
+            Self::GitHubLike(b) => b.review_threads(repo, number).await,
+            Self::GitLab(b) => b.review_threads(repo, number).await,
+        }
+    }
+
+    /// Answers in a thread.
+    pub async fn reply_in_thread(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        thread: &ReviewThread,
+        body: &str,
+    ) -> Result<()> {
+        if body.trim().is_empty() {
+            return Err(PlatformError::Unsupported("an empty reply"));
+        }
+        match self {
+            Self::GitHubLike(b) => b.reply_in_thread(repo, number, thread, body).await,
+            Self::GitLab(b) => b.reply_in_thread(repo, number, thread, body).await,
+        }
+    }
+
+    /// Marks a thread resolved or open again.
+    pub async fn set_thread_resolved(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        thread: &ReviewThread,
+        resolved: bool,
+    ) -> Result<()> {
+        match self {
+            Self::GitHubLike(b) => b.set_thread_resolved(thread, resolved).await,
+            Self::GitLab(b) => b.set_thread_resolved(repo, number, thread, resolved).await,
+        }
+    }
+
+    /// A review: its verdict, a note and all its line comments, sent together.
+    pub async fn submit_review_with_comments(
+        &self,
+        repo: &RepoId,
+        number: u64,
+        verdict: ReviewVerdict,
+        body: &str,
+        comments: &[DraftComment],
+    ) -> Result<()> {
+        if comments.is_empty() {
+            return self.submit_review(repo, number, verdict, body).await;
+        }
+        if comments.iter().any(|c| c.body.trim().is_empty()) {
+            return Err(PlatformError::Unsupported("a line comment without text"));
+        }
+        match self {
+            Self::GitHubLike(b) => {
+                b.submit_review_with_comments(repo, number, verdict, body, comments)
+                    .await
+            }
+            Self::GitLab(b) => {
+                b.submit_review_with_comments(repo, number, verdict, body, comments)
+                    .await
+            }
         }
     }
 

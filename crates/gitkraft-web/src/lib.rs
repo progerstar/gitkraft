@@ -16,8 +16,10 @@ pub mod actions;
 pub mod api;
 pub mod git;
 pub mod local;
+pub mod markdown;
 pub mod pages;
 pub mod render;
+pub mod review;
 pub mod session;
 pub mod style;
 

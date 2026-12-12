@@ -40,7 +40,7 @@ pub struct NavItem {
 }
 
 /// One row of a dashboard list, whatever the section kind.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Row {
     /// Where the row links to.
     pub href: String,
@@ -52,13 +52,32 @@ pub struct Row {
     pub title: String,
     /// Secondary text.
     pub meta: String,
+    /// Labels as `(name, hex colour)`.
+    pub labels: Vec<(String, String)>,
+    /// Short facts shown after the title: comments, size, conflicts.
+    pub facts: Vec<String>,
+}
+
+/// `(name, colour)` of labels; a colour that is not 3 or 6 hex digits becomes grey.
+fn label_chips(labels: &[gitkraft_platforms::model::Label]) -> Vec<(String, String)> {
+    labels
+        .iter()
+        .map(|l| {
+            let c = l.color.trim_start_matches('#');
+            let ok = matches!(c.len(), 3 | 6) && c.chars().all(|x| x.is_ascii_hexdigit());
+            (
+                l.name.clone(),
+                if ok { c.to_string() } else { "8b8b9b".into() },
+            )
+        })
+        .collect()
 }
 
 fn item_href(path: &str, repo: &RepoId, number: u64) -> String {
     format!("{path}?repo={}&n={number}", url_encode(&repo.key()))
 }
 
-fn ago(dt: Option<chrono::DateTime<Utc>>) -> String {
+pub(crate) fn ago(dt: Option<chrono::DateTime<Utc>>) -> String {
     dt.map(gitkraft_core_relative).unwrap_or_default()
 }
 
@@ -118,6 +137,19 @@ pub fn rows_in(data: &SectionData, multi: bool) -> Vec<Row> {
                     (ItemState::Open, _) if p.draft => ("◌", "mu"),
                     (s, _) => state_mark(s),
                 };
+                let mut facts = Vec::new();
+                if p.draft {
+                    facts.push("draft".to_string());
+                }
+                if p.mergeable == Some(false) {
+                    facts.push("⚠ conflicts".to_string());
+                }
+                if let (Some(a), Some(d)) = (p.additions, p.deletions) {
+                    facts.push(format!("+{a} −{d}"));
+                }
+                if p.comments > 0 {
+                    facts.push(format!("💬 {}", p.comments));
+                }
                 Row {
                     href: item_href("/pr", &p.repo, p.number),
                     mark,
@@ -130,6 +162,8 @@ pub fn rows_in(data: &SectionData, multi: bool) -> Vec<Row> {
                         p.author.login,
                         ago(p.updated_at)
                     ),
+                    labels: label_chips(&p.labels),
+                    facts,
                 }
             })
             .collect(),
@@ -150,6 +184,12 @@ pub fn rows_in(data: &SectionData, multi: bool) -> Vec<Row> {
                         i.author.login,
                         ago(i.updated_at)
                     ),
+                    labels: label_chips(&i.labels),
+                    facts: if i.comments > 0 {
+                        vec![format!("💬 {}", i.comments)]
+                    } else {
+                        Vec::new()
+                    },
                 }
             })
             .collect(),
@@ -193,6 +233,7 @@ pub fn rows_in(data: &SectionData, multi: bool) -> Vec<Row> {
                             ago(run.created_at)
                         )
                     },
+                    ..Row::default()
                 }
             })
             .collect(),
@@ -230,6 +271,7 @@ pub fn rows_in(data: &SectionData, multi: bool) -> Vec<Row> {
                         n.repo.as_ref().map(RepoId::full_name).unwrap_or_default(),
                         ago(n.updated_at)
                     ),
+                    ..Row::default()
                 }
             })
             .collect(),
@@ -256,7 +298,7 @@ pub(crate) fn nav(session: &Session, active: &str) -> Vec<NavItem> {
         ("inbox", "/inbox", "Inbox"),
         ("community", "/community", "Discussions & wiki"),
         ("keys", "/keys", "SSH keys"),
-        ("agents", "/agents", "Agents"),
+        ("agents", "/agents", "Routines"),
         ("notify", "/notify", "🔔 Notifications"),
     ] {
         // The dashboard's own Inbox section already shows the same list.
@@ -443,20 +485,33 @@ async fn dashboard(cx: &Cx) -> Result<impl View> {
         ),
     };
     let empty = rows.is_empty() && errors.is_empty();
+    let count = rows.len();
     let active = index.map(|i| format!("s{i}")).unwrap_or_default();
     Ok(view! {
         shell(title: format!("{name} · GitKraft"), nav: nav(session, &active), vars: session.css_vars(), token: session.token().to_string(),
-            <h1>(name.clone())</h1>
+            <div class="head">
+                <h1>(name.clone())</h1>
+                <span class="count dim" id="gk-count">(format!("{count} items"))</span>
+                <span class="grow"></span>
+                <a class="btn" href="/new?kind=issue">"＋ New issue"</a>
+                <a class="btn primary" href="/new?kind=pr">"＋ New pull request"</a>
+            </div>
             <div class="scope">
                 for c in chips { <a class=(c.class) href=(c.href)>(c.label)</a> }
             </div>
+            if !empty { <input id="gk-filter" class="filter" type="search" placeholder="Filter this list…  ( / )" autocomplete="off" aria-label="Filter this list"> }
             for e in errors { <div class="note err">(e)</div> }
-            if empty { <p class="dim">"Nothing here."</p> }
-            <table>
+            if empty { <p class="dim">"Nothing here. Everything in this section is done, or the filters of its dashboard.toml entry match nothing."</p> }
+            <table class="list" id="gk-list">
                 for r in rows {
-                    <tr>
+                    <tr class="item">
                         <td class="mark"><span class=(r.class)>(r.mark)</span></td>
-                        <td><a href=(r.href)>(r.title)</a><div class="meta small">(r.meta)</div></td>
+                        <td>
+                            <a class="title" href=(r.href)>(r.title)</a>
+                            for (l, c) in r.labels { <span class="chip" style=(format!("--c:#{c}"))>(l)</span> }
+                            for f in r.facts { <span class="fact">(f)</span> }
+                            <div class="meta small">(r.meta)</div>
+                        </td>
                     </tr>
                 }
             </table>
@@ -538,42 +593,89 @@ async fn pull_request(cx: &Cx) -> Result<impl View> {
         Some(ChecksState::Pending) => "● checks running",
         None => "",
     };
-    let reviews: Vec<String> = detail
-        .reviews
-        .iter()
-        .map(|r| {
-            let what = match r.verdict {
-                Some(ReviewVerdict::Approve) => "approved",
-                Some(ReviewVerdict::RequestChanges) => "requested changes",
-                _ => "commented",
-            };
-            format!("{} {what}", r.author.login)
-        })
-        .collect();
-    // Each line with where a comment on it lands (`path:line`, empty for headers); a click on such
-    // a line asks for the comment and sends its index, which the server maps again.
-    let at = gitkraft_platforms::diffpos::positions(&detail.diff);
-    let mut diff: Vec<(&'static str, String, String)> = detail
+    // The latest verdict of each reviewer, in the order they first appeared.
+    let mut reviews: Vec<(String, &'static str)> = Vec::new();
+    for r in &detail.reviews {
+        let (what, class) = match r.verdict {
+            Some(ReviewVerdict::Approve) => ("approved", "ok"),
+            Some(ReviewVerdict::RequestChanges) => ("requested changes", "err"),
+            _ => ("commented", "mu"),
+        };
+        let text = format!("{} {what}", r.author.login);
+        match reviews
+            .iter_mut()
+            .find(|(t, _)| t.split(' ').next() == Some(r.author.login.as_str()))
+        {
+            // a plain comment never replaces an approval or a request for changes
+            Some(slot) if class == "mu" => {
+                let _ = slot;
+            }
+            Some(slot) => *slot = (text, class),
+            None => reviews.push((text, class)),
+        }
+    }
+    let (verdict, verdict_class) = if pr.mergeable == Some(false) {
+        ("⚠ Conflicts must be resolved before merging", "err")
+    } else if pr.checks == Some(ChecksState::Failure) {
+        ("✘ Some checks failed", "err")
+    } else if reviews.iter().any(|(_, c)| *c == "err") {
+        ("✘ Changes were requested", "err")
+    } else if pr.checks == Some(ChecksState::Pending) {
+        ("● Checks are still running", "warn")
+    } else if pr.behind == Some(true) {
+        ("↓ Behind the target branch: update it first", "warn")
+    } else if pr.draft {
+        ("◌ Draft: mark it ready first", "mu")
+    } else {
+        ("✔ Ready to merge", "ok")
+    };
+    let files = detail
         .diff
         .lines()
-        .take(DIFF_LINES)
-        .enumerate()
-        .map(|(i, l)| {
-            let anchor = at
-                .get(i)
-                .and_then(gitkraft_platforms::diffpos::DiffPos::anchor)
-                .map(|a| format!("{}:{}", a.path, a.line))
-                .unwrap_or_default();
-            (diff_class(l), l.to_string(), anchor)
-        })
+        .filter(|l| l.starts_with("diff --git "))
+        .count();
+    // The conversations of the forge, then the diff with each under its line. A forge that cannot
+    // list them leaves the diff as it was, with a note.
+    let (threads, thread_note) = match session.hub().backend(&repo.host) {
+        Some(b) => match b.review_threads(&repo, number).await {
+            Ok(t) => (t, None),
+            Err(e) => (
+                Vec::new(),
+                Some(format!("Conversations on lines could not be loaded: {e}")),
+            ),
+        },
+        None => (Vec::new(), None),
+    };
+    let laid = crate::review::diff_html(&detail.diff, &threads, DIFF_LINES, &ago);
+    let cut = detail.diff.lines().count() > DIFF_LINES;
+    let open_threads = threads.iter().filter(|t| !t.resolved).count();
+    let loose_html: String = laid
+        .loose
+        .iter()
+        .map(|&i| crate::review::thread_html(&threads[i], i, &ago, true))
         .collect();
-    if detail.diff.lines().count() > DIFF_LINES {
-        diff.push((
-            "hunk",
-            format!("… diff cut after {DIFF_LINES} lines"),
-            String::new(),
-        ));
-    }
+    let all_threads_html: String = threads
+        .iter()
+        .enumerate()
+        .map(|(i, t)| crate::review::thread_html(t, i, &ago, true))
+        .collect();
+    let diff_html = format!(
+        "{}<div class=\"files\" data-repo=\"{}\" data-n=\"{number}\">{}{}</div>",
+        if loose_html.is_empty() {
+            String::new()
+        } else {
+            format!("<h2>Conversations not on a visible line</h2>{loose_html}")
+        },
+        crate::render::esc(&key),
+        laid.html,
+        if cut {
+            format!(
+                "<div class=\"note warn\">Diff cut after {DIFF_LINES} lines: open it on the forge for the rest.</div>"
+            )
+        } else {
+            String::new()
+        }
+    );
     let images = gitkraft_hub::markdown::image_urls(&format!(
         "{}\n{}",
         pr.body,
@@ -613,8 +715,6 @@ async fn pull_request(cx: &Cx) -> Result<impl View> {
     let ai_summary = with(serde_json::json!({"action": "pr_ai", "what": "summary"}));
     let ai_catch_up = with(serde_json::json!({"action": "pr_ai", "what": "catch_up"}));
     let ai_review = with(serde_json::json!({"action": "pr_ai", "what": "review"}));
-    let line_comment = with(serde_json::json!({"action": "line_comment"}));
-    let labels: Vec<String> = pr.labels.iter().map(|l| l.name.clone()).collect();
     Ok(view! {
         shell(title: format!("{} · #{number}", pr.title), nav: nav(session, ""), vars: session.css_vars(), token: session.token().to_string(),
             <h1>(pr.title.clone())</h1>
@@ -626,60 +726,151 @@ async fn pull_request(cx: &Cx) -> Result<impl View> {
                 else if pr.behind == Some(true) { " "<span class="warn">"↓ behind target · update branch"</span> }
                 if let (Some(a), Some(d)) = (pr.additions, pr.deletions) { " "<span class="mu">(format!("+{a} −{d}"))</span> }
             </div>
-            if !labels.is_empty() { <div class="meta small">"labels: "(labels.join(", "))</div> }
+            if !pr.labels.is_empty() { <div class="labels">for (l, c) in label_chips(&pr.labels) { <span class="chip" style=(format!("--c:#{c}"))>(l)</span> }</div> }
             for e in detail.errors.clone() { <div class="note warn">(e)</div> }
-            <div class="bar">
-                if gitkraft_hub::browser::is_web_url(&pr.url) { <a class="btn" href=(pr.url.clone()) target="_blank" rel="noopener noreferrer" title="Open this pull request on the forge">"Open in browser ↗"</a> }
-                <button class="primary" data-act=(approve) data-from="note" onclick="actBtn(this)">"Approve"</button>
-                <button data-act=(changes) data-from="note" onclick="actBtn(this)">"Request changes"</button>
-                if open {
-                    <button data-act=(merge) data-confirm="Merge this pull request?" onclick="actBtn(this)">"Merge"</button>
-                    <button data-act=(squash) data-confirm="Squash and merge?" onclick="actBtn(this)">"Squash"</button>
-                    <select id="mm" title="Method for the buttons that follow">
+            if open {
+                <div class="panel mergebox">
+                    <span class=(format!("why {verdict_class}"))>(verdict)</span>
+                    <select id="mm" title="How the commits are combined">
                         <option value="merge">"merge commit"</option>
                         <option value="squash">"squash"</option>
                         <option value="rebase">"rebase"</option>
                     </select>
+                    <button class="primary" data-act=(merge) data-method="mm" data-confirm="Merge this pull request?" onclick="actBtn(this)">"Merge"</button>
+                    <button data-act=(squash) data-confirm="Squash and merge?" onclick="actBtn(this)">"Squash"</button>
                     <button data-act=(when_green) data-method="mm" data-confirm="Merge when the checks pass?" onclick="actBtn(this)">"When green"</button>
-                    <button data-act=(queue) data-method="mm" data-confirm="Add to the merge queue?" onclick="actBtn(this)">"Queue"</button>
-                    <button class="danger" data-act=(force) data-method="mm" data-confirm="FORCE merge past branch rules? This needs admin rights and skips required checks and reviews." onclick="actBtn(this)">"Force merge"</button>
-                    <button data-act=(update) data-confirm="Update this branch with its target branch?" onclick="actBtn(this)">"Update branch"</button>
-                    <button data-act=(cancel_auto) data-confirm="Cancel the scheduled merge or leave the merge queue?" onclick="actBtn(this)">"Cancel auto-merge"</button>
-                }
+                </div>
+            }
+            <div class="bar">
+                <button class="primary" data-act=(approve) data-from="note" onclick="actBtn(this)">"Approve"</button>
+                <button data-act=(changes) data-from="note" onclick="actBtn(this)">"Request changes"</button>
+                if gitkraft_hub::browser::is_web_url(&pr.url) { <a class="btn" href=(pr.url.clone()) target="_blank" rel="noopener noreferrer" title="Open this pull request on the forge">"Open in browser ↗"</a> }
                 <button data-act=(worktree) title="Fetch this pull request into a worktree next to your local checkout" onclick="actBtn(this)">"Check out"</button>
-                <button data-act=(ai_summary) data-show="ai" title="AI summary of this pull request (a draft; the host must allow it with `gitkraft-tui ai-allow`)" onclick="actBtn(this)">"Summarize"</button>
-                <button data-act=(ai_catch_up) data-show="ai" data-since="1" title="AI catch-up on the thread (a draft)" onclick="actBtn(this)">"Catch up"</button>
-                <button data-act=(ai_review) data-show="ai" data-into="note" title="AI review notes to edit and send yourself (a draft)" onclick="actBtn(this)">"Review draft"</button>
-                <button data-act=(edit_labels) data-ask="Labels to change, like +bug -wontfix" data-field="text" onclick="actBtn(this)">"Labels"</button>
+                <details class="more">
+                    <summary>"More ▾"</summary>
+                    <div class="pop">
+                        if open {
+                            <button data-act=(queue) data-method="mm" data-confirm="Add to the merge queue?" onclick="actBtn(this)">"Queue"</button>
+                            <button data-act=(update) data-confirm="Update this branch with its target branch?" onclick="actBtn(this)">"Update branch"</button>
+                            <button data-act=(cancel_auto) data-confirm="Cancel the scheduled merge or leave the merge queue?" onclick="actBtn(this)">"Cancel auto-merge"</button>
+                            <button class="danger" data-act=(force) data-method="mm" data-confirm="FORCE merge past branch rules? This needs admin rights and skips required checks and reviews." onclick="actBtn(this)">"Force merge"</button>
+                        }
+                        <button data-act=(ai_summary) data-show="ai" title="AI summary of this pull request (a draft; the host must allow it with `gitkraft-tui ai-allow`)" onclick="actBtn(this)">"Summarize"</button>
+                        <button data-act=(ai_catch_up) data-show="ai" data-since="1" title="AI catch-up on the thread (a draft)" onclick="actBtn(this)">"Catch up"</button>
+                        <button data-act=(ai_review) data-show="ai" data-into="note" title="AI review notes to edit and send yourself (a draft)" onclick="actBtn(this)">"Review draft"</button>
+                        <button data-act=(edit_labels) data-ask="Labels to change, like +bug -wontfix" data-field="text" onclick="actBtn(this)">"Labels"</button>
+                    </div>
+                </details>
+                <span class="grow"></span>
                 <button class="danger" data-act=(toggle) data-confirm=(format!("{toggle_label} this pull request?")) onclick="actBtn(this)">(toggle_label)</button>
             </div>
             <pre id="ai" class="panel" hidden="hidden"></pre>
             <nav class="tabs">
-                <a href=(format!("{base}&tab=overview")) class=(if tab == "overview" { "on" } else { "" })>"Overview"</a>
-                <a href=(format!("{base}&tab=diff")) class=(if tab == "diff" { "on" } else { "" })>"Diff"</a>
-                <a href=(format!("{base}&tab=comments")) class=(if tab == "comments" { "on" } else { "" })>(format!("Comments {}", detail.comments.len()))</a>
+                <a href=(format!("{base}&tab=overview")) class=(if tab != "diff" { "on" } else { "" })>(format!("Conversation {}", detail.comments.len()))</a>
+                <a href=(format!("{base}&tab=diff")) class=(if tab == "diff" { "on" } else { "" })>(if open_threads > 0 { format!("Diff {files} · 💬 {open_threads}") } else { format!("Diff {files}") })</a>
             </nav>
+            for n in thread_note.iter() { <div class="note warn">(n)</div> }
             if tab == "diff" {
-                <div class="meta small">"Click a line to comment on it."</div>
-                <div class="diff" data-line-act=(line_comment) onclick="gkLineComment(event,this)">
-                    for (i, (class, text, anchor)) in diff.into_iter().enumerate() {
-                        <div class=(class) data-l=(i.to_string()) data-at=(anchor)>(text)</div>
-                    }
-                </div>
-            } else if tab == "comments" {
-                for c in detail.comments.clone() {
-                    <div class="comment"><b>(c.author.login.clone())</b>" "<span class="meta small">(ago(c.created_at))</span><pre>(c.body.clone())</pre></div>
-                }
-                <h2>"Write a comment"</h2>
-                <textarea id="note" placeholder="Comment, or the note for a review"></textarea>
-                <div class="bar"><button class="primary" data-act=(comment) data-from="note" onclick="actBtn(this)">"Comment"</button></div>
+                <div class="meta small">"Hover a line and press + to comment on it. Add to a review to send everything together, with a verdict."</div>
+                (Unescaped::new_unchecked(diff_html))
             } else {
-                for r in reviews { <div>(r)</div> }
-                <div class="panel"><pre>(if pr.body.trim().is_empty() { "No description.".to_string() } else { pr.body.clone() })</pre></div>
+                if !reviews.is_empty() { <div class="reviews">for (r, class) in reviews { <span class=(format!("review {class}"))>(r)</span> }</div> }
+                <div class="panel md">(Unescaped::new_unchecked(if pr.body.trim().is_empty() { "<p class=\"dim\">No description.</p>".to_string() } else { crate::markdown::to_html(&pr.body) }))</div>
                 for url in images { <img class="shot" loading="lazy" referrerpolicy="no-referrer" src=(url)> }
-                <h2>"Note for a review"</h2>
-                <textarea id="note" placeholder="Optional for approving, required for requesting changes"></textarea>
+                for c in detail.comments.clone() {
+                    <div class="comment"><b>(c.author.login.clone())</b>" "<span class="meta small">(ago(c.created_at))</span><div class="md">(Unescaped::new_unchecked(crate::markdown::to_html(&c.body)))</div></div>
+                }
+                if !threads.is_empty() {
+                    <h2>(format!("Code conversations · {open_threads} open of {}", threads.len()))</h2>
+                    (Unescaped::new_unchecked(all_threads_html))
+                }
+                <h2>"Write a comment or a review note"</h2>
+                <textarea id="note" placeholder="Comment, or the note for a review (optional for approving, required for requesting changes)"></textarea>
+                <div class="bar"><button class="primary" data-act=(comment) data-from="note" onclick="actBtn(this)">"Comment"</button></div>
             }
+        )
+    })
+}
+
+/// The branch the first checkout is on and the branch a pull request most likely goes into.
+fn branch_guess(session: &Session) -> (String, String) {
+    session.repos().first().map_or_else(
+        || (String::new(), "main".into()),
+        |dir| gitkraft_hub::project::branch_guess(dir),
+    )
+}
+
+/// The repositories a new issue or pull request can go to: the checkout's remotes, then the
+/// ones the dashboard names.
+fn target_repos(session: &Session) -> Vec<String> {
+    let mut repos: Vec<String> = session.project().repos().iter().map(RepoId::key).collect();
+    for s in &session.dashboard().sections {
+        for r in &s.repos {
+            if !repos.contains(r) && RepoId::from_key(r).is_some() {
+                repos.push(r.clone());
+            }
+        }
+    }
+    repos
+}
+
+#[derive(Debug)]
+#[topcoat::router::query_params(error = redirect("/"))]
+pub struct NewParams {
+    /// `issue` or `pr`.
+    pub kind: Option<String>,
+    /// `host/owner/name`.
+    pub repo: Option<String>,
+}
+
+/// The form that opens an issue or a pull request.
+#[page("/new")]
+async fn new_item(cx: &Cx) -> Result<impl View> {
+    let params = query_params::<NewParams>(cx)?;
+    let session: &Session = app_context(cx);
+    let is_pr = params.kind.as_deref() == Some("pr");
+    let repos = target_repos(session);
+    let chosen = params
+        .repo
+        .clone()
+        .filter(|r| RepoId::from_key(r).is_some())
+        .or_else(|| repos.first().cloned())
+        .unwrap_or_default();
+    let (head, base) = branch_guess(session);
+    let kind = if is_pr { "pr" } else { "issue" };
+    let heading = if is_pr {
+        "New pull request"
+    } else {
+        "New issue"
+    };
+    Ok(view! {
+        shell(title: format!("{heading} · GitKraft"), nav: nav(session, ""), vars: session.css_vars(), token: session.token().to_string(),
+            <div class="head">
+                <h1>(heading)</h1>
+                <span class="grow"></span>
+                <a class="btn" href=(if is_pr { "/new?kind=issue" } else { "/new?kind=pr" })>(if is_pr { "Open an issue instead" } else { "Open a pull request instead" })</a>
+            </div>
+            if repos.is_empty() { <div class="note warn">"No repository known: start gitkraft-web inside a checkout, or name repositories in dashboard.toml. You can still type one below."</div> }
+            <form class="form" onsubmit="return gkCreate(this)" data-kind=(kind)>
+                <label>"Repository (host/owner/name)"
+                    <input type="text" name="repo" list="gk-repos" value=(chosen) required="required" autocomplete="off" placeholder="github.com/owner/name">
+                </label>
+                <datalist id="gk-repos">for r in repos { <option value=(r)></option> }</datalist>
+                if is_pr {
+                    <div class="row2">
+                        <label>"From branch"<input type="text" name="head" value=(head) required="required" placeholder="feature/my-change"></label>
+                        <label>"Into branch"<input type="text" name="base" value=(base) required="required" placeholder="main"></label>
+                    </div>
+                }
+                <label>"Title"<input type="text" name="title" required="required" autofocus="autofocus" placeholder="A short summary"></label>
+                <label>"Description (Markdown)"<textarea name="body" placeholder="What and why. Link issues with #123."></textarea></label>
+                if is_pr {
+                    <label><span><input type="checkbox" name="draft"> " Open as a draft"</span></label>
+                } else {
+                    <label>"Labels (space separated, optional)"<input type="text" name="labels" placeholder="bug docs"></label>
+                }
+                <div class="bar"><button class="primary" type="submit">(if is_pr { "Create pull request" } else { "Create issue" })</button><a class="btn" href="/">"Cancel"</a></div>
+            </form>
         )
     })
 }
@@ -718,7 +909,6 @@ async fn issue(cx: &Cx) -> Result<impl View> {
             .collect::<Vec<_>>()
             .join("\n")
     ));
-    let labels: Vec<String> = issue.labels.iter().map(|l| l.name.clone()).collect();
     Ok(view! {
         shell(title: format!("{} · #{number}", issue.title), nav: nav(session, ""), vars: session.css_vars(), token: session.token().to_string(),
             <h1>(issue.title.clone())</h1>
@@ -726,10 +916,10 @@ async fn issue(cx: &Cx) -> Result<impl View> {
                 <span class=(if open { "badge open" } else { "badge closed" })>(if open { "open" } else { "closed" })</span>
                 " "(format!("{}#{number} by {}", repo.full_name(), issue.author.login))
             </div>
-            if !labels.is_empty() { <div class="meta small">"labels: "(labels.join(", "))</div> }
-            <div class="panel"><pre>(if issue.body.trim().is_empty() { "No description.".to_string() } else { issue.body.clone() })</pre></div>
+            if !issue.labels.is_empty() { <div class="labels">for (l, c) in label_chips(&issue.labels) { <span class="chip" style=(format!("--c:#{c}"))>(l)</span> }</div> }
+            <div class="panel md">(Unescaped::new_unchecked(if issue.body.trim().is_empty() { "<p class=\"dim\">No description.</p>".to_string() } else { crate::markdown::to_html(&issue.body) }))</div>
             for url in images { <img class="shot" loading="lazy" referrerpolicy="no-referrer" src=(url)> }
-            for c in comments { <div class="comment"><b>(c.author.login.clone())</b>" "<span class="meta small">(ago(c.created_at))</span><pre>(c.body.clone())</pre></div> }
+            for c in comments { <div class="comment"><b>(c.author.login.clone())</b>" "<span class="meta small">(ago(c.created_at))</span><div class="md">(Unescaped::new_unchecked(crate::markdown::to_html(&c.body)))</div></div> }
             <textarea id="note" placeholder="Write a comment"></textarea>
             <div class="bar">
                 if gitkraft_hub::browser::is_web_url(&issue.url) { <a class="btn" href=(issue.url.clone()) target="_blank" rel="noopener noreferrer" title="Open this issue on the forge">"Open in browser ↗"</a> }
@@ -1465,8 +1655,11 @@ struct AgentRow {
     selected: bool,
     name: String,
     mark: &'static str,
+    mark_class: &'static str,
+    kind: &'static str,
     schedule: String,
     detail: String,
+    bad: bool,
 }
 
 struct RepoRow {
@@ -1476,9 +1669,30 @@ struct RepoRow {
     tags: String,
 }
 
+/// The routine being edited, as the form shows it.
+struct Editing {
+    name: String,
+    kind: &'static str,
+    is_task: bool,
+    enabled: bool,
+    description: String,
+    schedule: String,
+    harness: &'static str,
+    model: String,
+    prompt: String,
+    workdir: String,
+    toggle: String,
+    run: String,
+    hint: &'static str,
+    projects: Vec<(String, String)>,
+    flags: Vec<(String, bool, String)>,
+    globs: String,
+    next: String,
+}
+
 #[page("/agents")]
 async fn agents_page(cx: &Cx) -> Result<impl View> {
-    use gitkraft_hub::agent_watch::{AgentAction as A, AgentsState, Flag};
+    use gitkraft_hub::agent_watch::{AgentAction as A, AgentsState, Flag, Kind, config::SCHEDULES};
     let session: &Session = app_context(cx);
     session.with_agents(|a| a.reload());
     session.agent_repos(false).await;
@@ -1497,25 +1711,40 @@ async fn agents_page(cx: &Cx) -> Result<impl View> {
                     .parsed_schedule()
                     .ok()
                     .and_then(|s| s.next(now, report.map(AgentsState::started)));
+                let bad = report.is_some_and(|r| r.needs_you());
+                let running = a.running.as_deref() == Some(j.name.as_str());
                 AgentRow {
                     select: act(A::SelectJob(i)),
                     selected: i == a.row,
                     name: j.name.clone(),
-                    mark: if a.running.as_deref() == Some(j.name.as_str()) {
+                    mark: if running {
                         "◌"
                     } else if !j.enabled {
                         "○"
-                    } else if report.is_some_and(|r| r.needs_you()) {
-                        "✘"
                     } else {
                         "●"
                     },
+                    mark_class: if running {
+                        "acc"
+                    } else if !j.enabled {
+                        "mu"
+                    } else if bad {
+                        "err"
+                    } else {
+                        "ok"
+                    },
+                    kind: j.kind.name(),
                     schedule: j.schedule.clone(),
                     detail: format!(
-                        "next {} · {}",
-                        if j.enabled { AgentsState::when(next) } else { "paused".into() },
+                        "{} · {}",
+                        if j.enabled {
+                            format!("next {}", AgentsState::when(next))
+                        } else {
+                            "paused".into()
+                        },
                         report.map_or("never ran".to_string(), |r| r.line())
                     ),
+                    bad,
                 }
             })
             .collect();
@@ -1540,38 +1769,36 @@ async fn agents_page(cx: &Cx) -> Result<impl View> {
                 .join(" · "),
             })
             .collect();
-        let job = a.job().map(|j| {
-            let flags: Vec<(String, bool, String)> = vec![
-                ("on".into(), j.enabled, act(A::ToggleEnabled)),
+        let editing = a.job().map(|j| Editing {
+            name: j.name.clone(),
+            kind: j.kind.name(),
+            is_task: j.kind == Kind::Task,
+            enabled: j.enabled,
+            description: j.description.clone().unwrap_or_default(),
+            schedule: j.schedule.clone(),
+            harness: j.harness.name(),
+            model: j.model.clone().unwrap_or_default(),
+            prompt: j.prompt.clone().unwrap_or_default(),
+            workdir: j.workdir.clone().unwrap_or_default(),
+            toggle: act(A::ToggleEnabled),
+            run: act_json(serde_json::json!({"action": "agent_run", "job": j.name})),
+            hint: if !j.harness.headless() {
+                "This harness opens an editor with the prompt: no answer comes back here."
+            } else {
+                "Hosts must allow it first: gitkraft-tui ai-allow HOST watch. It only reads: nothing is pushed, merged or edited."
+            },
+            projects: vec![
+                (format!("Visibility: {}", j.projects.visibility.name()), act(A::NextVisibility)),
+                (format!("Forge: {}", j.projects.describe()), act(A::NextHost)),
+            ],
+            flags: vec![
                 ("inbox".into(), j.notify.inbox, act(A::Flip(Flag::Inbox))),
                 ("system notification".into(), j.notify.system, act(A::Flip(Flag::System))),
                 ("forks".into(), j.projects.forks, act(A::Flip(Flag::Forks))),
                 ("archived".into(), j.projects.archived, act(A::Flip(Flag::Archived))),
-            ];
-            (
-                j.name.clone(),
-                [
-                    (format!("Schedule: {}", j.schedule), act(A::NextSchedule)),
-                    (format!("Harness: {}", j.harness.name()), act(A::NextHarness)),
-                    (format!("Visibility: {}", j.projects.visibility.name()), act(A::NextVisibility)),
-                    (format!("Host: {}", j.projects.describe()), act(A::NextHost)),
-                ],
-                flags,
-                j.model.clone().unwrap_or_default(),
-                (
-                    j.prompt
-                        .as_deref()
-                        .map(gitkraft_hub::review_ai::to_one_line)
-                        .unwrap_or_default(),
-                    a.globs_text(),
-                ),
-                act_json(serde_json::json!({"action": "agent_run", "job": j.name})),
-                if j.harness.headless() {
-                    "Findings go to the harness only on hosts that allowed it: gitkraft-tui ai-allow HOST watch"
-                } else {
-                    "This harness opens an editor with the prompt: no answer comes back here"
-                },
-            )
+            ],
+            globs: a.globs_text(),
+            next: AgentsState::when(a.next(now)),
         });
         let picks: Vec<(String, String, bool)> = a
             .job()
@@ -1607,13 +1834,25 @@ async fn agents_page(cx: &Cx) -> Result<impl View> {
         let history: Vec<usize> = a
             .job()
             .and_then(|j| a.history.get(&j.name))
-            .map(|h| h.iter().rev().map(|r| r.findings.len()).collect())
+            .map(|h| {
+                h.iter()
+                    .rev()
+                    .map(|r| r.findings.len().max(r.attention))
+                    .collect()
+            })
             .unwrap_or_default();
+        let svc_on = a.service_on();
+        let svc_line = a.service_line().unwrap_or_default();
+        let svc_class = match (&a.service, svc_on) {
+            (Some(st), true) if st.alive(chrono::Utc::now()) => "ok",
+            (_, true) => "warn",
+            _ => "mu",
+        };
         (
             jobs,
             repos,
             format!("{watched} of {total} watched"),
-            job,
+            editing,
             report,
             history,
             picks,
@@ -1621,114 +1860,198 @@ async fn agents_page(cx: &Cx) -> Result<impl View> {
             a.load_error.clone(),
             a.running.is_some(),
             a.auto,
+            (svc_on, svc_line, svc_class, a.service_warning()),
         )
     });
-    let (jobs, repos, count, job, report, history, picks, errors, load_error, running, auto) = page;
+    let (
+        jobs,
+        repos,
+        count,
+        editing,
+        report,
+        history,
+        picks,
+        errors,
+        load_error,
+        running,
+        auto,
+        svc,
+    ) = page;
+    let (svc_on, svc_line, svc_class, svc_warn) = svc;
     let run_flag = if running { "yes" } else { "" };
     let add = act_json(serde_json::json!({"action": "agent_add"}));
-    let prompt_act = act_json(serde_json::json!({"action": "agent_prompt"}));
     let globs_act = act_json(serde_json::json!({"action": "agent_globs"}));
-    let model_act = act_json(serde_json::json!({"action": "agent_model"}));
     let delete = act_json(serde_json::json!({"action": "agent", "op": "delete_job"}));
+    let starters: Vec<(String, &str, &str)> = gitkraft_hub::agent_watch::templates::TEMPLATES
+        .iter()
+        .map(|t| {
+            (
+                act_json(serde_json::json!({"action": "agent", "op": {"from_template": t.name}})),
+                t.name,
+                t.about,
+            )
+        })
+        .collect();
     let reload = act_json(serde_json::json!({"action": "agent_reload"}));
     let auto_act = act_json(serde_json::json!({"action": "agent", "op": "toggle_auto"}));
+    let svc_act = act_json(serde_json::json!({"action": "agent", "op": {"service": !svc_on}}));
     let only = act_json(serde_json::json!({"action": "agent", "op": "only_checked"}));
     let all = act_json(serde_json::json!({"action": "agent", "op": "all_again"}));
+    let save = act_json(serde_json::json!({}));
     let max = history.iter().copied().max().unwrap_or(0).max(1);
     let bars: Vec<(usize, usize)> = history.iter().map(|n| (*n, 4 + n * 40 / max)).collect();
-    let has_job = job.is_some();
+    let presets: Vec<&str> = SCHEDULES.to_vec();
     Ok(view! {
-        shell(title: "Agents · GitKraft".to_string(), nav: nav(session, "agents"), vars: session.css_vars(), token: session.token().to_string(),
-            <h1>"Agents"</h1>
-            <div class="meta" data-running=(run_flag)>
-                "Scheduled CI checks over the projects you pick, on any forge. "
-                (if auto { "The scheduler runs while this server is up." } else { "The scheduler is paused." })
-                if running { " A job is running…" }
+        shell(title: "Routines · GitKraft".to_string(), nav: nav(session, "agents"), vars: session.css_vars(), token: session.token().to_string(),
+            <div class="head" data-running=(run_flag)>
+                <h1>"Routines"</h1>
+                <span class="meta">"AI routines on a schedule, over the projects you pick. They only read: nothing is pushed, merged or edited."</span>
+                <span class="grow"></span>
+                <button data-act=(reload) onclick="actBtn(this)">"Reload"</button>
             </div>
             if let Some(e) = load_error { <div class="err">(e)</div> }
-            <p>
-                <button data-act=(auto_act) onclick="actBtn(this)">(if auto { "Pause scheduler" } else { "Resume scheduler" })</button>
-                <button data-act=(reload) onclick="actBtn(this)">"Reload"</button>
-            </p>
-            <h2>"Jobs"</h2>
-            if jobs.is_empty() { <div class="meta">"No jobs yet. Name one below."</div> }
-            <table>
-                for r in jobs {
-                    <tr class=(if r.selected { "sel" } else { "" })>
-                        <td class="mark">(r.mark)</td>
-                        <td><button data-act=(r.select) onclick="actBtn(this)">(r.name)</button></td>
-                        <td>(r.schedule)</td>
-                        <td class="meta">(r.detail)</td>
-                    </tr>
+            <div class="panel svc">
+                <span class=(svc_class)>"●"</span>" "<b>"Run when GitKraft is closed"</b>
+                <div class="meta">(svc_line)</div>
+                if let Some(w) = svc_warn { <div class="warn">(w)</div> }
+                <div class="bar">
+                    <button class=(if svc_on { "" } else { "primary" }) data-act=(svc_act) onclick="actBtn(this)">(if svc_on { "Turn off" } else { "Turn on" })</button>
+                    <button data-act=(auto_act) onclick="actBtn(this)" title="While this page's server is up it starts due routines itself">(if auto { "Pause while open" } else { "Resume while open" })</button>
+                    if running { <span class="meta">"A routine is running…"</span> }
+                </div>
+                if running {
+                    <pre class="live">(gitkraft_hub::agent_watch::live::tail(8).join("\n"))</pre>
                 }
-            </table>
-            <p>
-                <input id="agent-name" placeholder="new job name">
-                <button data-act=(add) data-from="agent-name" data-field="name" onclick="actBtn(this)">"Add job"</button>
-            </p>
-            if has_job {
-                if let Some((name, picks, flags, model, (prompt, globs), run, hint)) = job {
-                    <h2>(name)</h2>
-                    <p>
-                        for (label, act) in picks {
-                            <button data-act=(act) onclick="actBtn(this)">(label)</button>
-                        }
-                        <button data-act=(run) onclick="actBtn(this)">"Run now"</button>
-                        <button data-act=(delete) onclick="if(confirm('Delete this job? Its reports stay on disk.'))actBtn(this)">"Delete job"</button>
-                    </p>
-                    <p>
-                        <input id="agent-model" value=(model) placeholder="model (empty: the harness default)">
-                        <button data-act=(model_act) data-from="agent-model" data-field="model" onclick="actBtn(this)">"Save model"</button>
-                    </p>
-                    <p>
-                        <input id="agent-prompt" value=(prompt) placeholder="instructions (empty: built-in; ⏎ = line break)" size="60">
-                        <button data-act=(prompt_act) data-from="agent-prompt" data-field="prompt" onclick="actBtn(this)">"Save instructions"</button>
-                    </p>
-                    <p>
-                        <input id="agent-globs" value=(globs) placeholder="globs: github.com/me/** !*/*/old" size="60">
-                        <button data-act=(globs_act) data-from="agent-globs" data-field="globs" onclick="actBtn(this)">"Save globs"</button>
-                    </p>
-                    <p>
-                        for (label, on, act) in flags {
-                            <button data-act=(act) onclick="actBtn(this)">(if on { "☑ " } else { "☐ " })(label)</button>
-                        }
-                    </p>
-                    <div class="meta small">(hint)</div>
-                }
-                if !bars.is_empty() {
-                    <h2>"Findings per run"</h2>
-                    <div class="bars">
-                        for (n, h) in bars {
-                            <span class="bar" title=(format!("{n} findings")) style=(format!("display:inline-block;width:10px;margin-right:2px;background:var(--red);height:{h}px"))></span>
+            </div>
+            <div class="rt">
+                <div class="rtlist">
+                    if jobs.is_empty() { <div class="panel meta">"No routines yet. Create the first one below."</div> }
+                    for r in jobs {
+                        <button class=(if r.selected { "rcard sel" } else { "rcard" }) data-act=(r.select) onclick="actBtn(this)">
+                            <span class=(r.mark_class)>(r.mark)</span>" "<b>(r.name)</b>
+                            <span class="chip">(r.kind)</span>
+                            <div class="meta small">(r.schedule)" · "<span class=(if r.bad { "err" } else { "" })>(r.detail)</span></div>
+                        </button>
+                    }
+                    <div class="panel newrt">
+                        <b>"Start from a template"</b>
+                        for (act, name, about) in starters {
+                            <button class="rcard" data-act=(act) onclick="actBtn(this)">
+                                <b>(name)</b>
+                                <div class="meta small">(about)</div>
+                            </button>
                         }
                     </div>
-                }
-            }
-            <h2>"Repositories"</h2>
-            <div class="meta">(count)</div>
-            <p>
-                <button data-act=(only) onclick="actBtn(this)">"Only checked"</button>
-                <button data-act=(all) onclick="actBtn(this)">"All again"</button>
-            </p>
-            for e in errors { <div class="err">(e)</div> }
-            <table>
-                for r in repos {
-                    <tr>
-                        <td><button data-act=(r.toggle) onclick="actBtn(this)">(if r.on { "☑ " } else { "☐ " })(r.key)</button></td>
-                        <td class="meta">(r.tags)</td>
-                    </tr>
-                }
-            </table>
-            if let Some((title, md, bad)) = report {
-                <h2>"Report"</h2>
-                <p>
-                    for (label, act, bad) in picks {
-                        <button data-act=(act) onclick="actBtn(this)" class=(if bad { "err" } else { "" })>(label)</button>
+                    <div class="panel newrt">
+                        <b>"Or a blank routine"</b>
+                        <div class="bar">
+                            <input id="agent-name" placeholder="name, e.g. morning-digest">
+                            <select id="agent-kind">
+                                <option value="task">"Task: runs your instructions"</option>
+                                <option value="ci">"CI watch: explains what is red"</option>
+                            </select>
+                            <button class="primary" data-act=(add) data-from="agent-name" data-field="name" data-kind="agent-kind" onclick="actBtn(this)">"Create"</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="rtedit">
+                    if let Some(e) = editing {
+                        <div class="panel">
+                            <div class="head">
+                                <h2>(e.name.clone())</h2>
+                                <span class="meta">(if e.enabled { format!("next {}", e.next) } else { "paused".to_string() })</span>
+                                <span class="grow"></span>
+                                <button data-act=(e.toggle) onclick="actBtn(this)">(if e.enabled { "Pause" } else { "Enable" })</button>
+                                <button class="primary" data-act=(e.run) onclick="actBtn(this)">"Run now"</button>
+                                <button class="danger" data-act=(delete) onclick="if(confirm('Delete this routine? Its reports stay on disk.'))actBtn(this)">"Delete"</button>
+                            </div>
+                            <div class="form">
+                                <label>"What it is for"<input type="text" id="rt-desc" value=(e.description) placeholder="optional, shown in lists"></label>
+                                <div class="row2">
+                                    <label>"Kind"
+                                        <select id="rt-kind" data-v=(e.kind)>
+                                            <option value="task">"Task: runs your instructions"</option>
+                                            <option value="ci">"CI watch: explains what is red"</option>
+                                        </select>
+                                    </label>
+                                    <label>"Who runs it"
+                                        <select id="rt-harness" data-v=(e.harness)>
+                                            <option value="builtin">"GitKraft's own model"</option>
+                                            <option value="pi">"pi"</option>
+                                            <option value="copilot">"Copilot CLI"</option>
+                                            <option value="vscode">"VS Code chat"</option>
+                                            <option value="zed">"Zed"</option>
+                                        </select>
+                                    </label>
+                                </div>
+                                <div class="row2">
+                                    <label>"When"<input type="text" id="rt-schedule" value=(e.schedule) list="rt-presets" placeholder="daily 08:00 · weekdays 07:30 · sat,sun 10:00 · every 6h"></label>
+                                    <label>"Model"<input type="text" id="rt-model" value=(e.model) placeholder="empty: the harness default"></label>
+                                </div>
+                                <datalist id="rt-presets">for p in presets.clone() { <option value=(p)></option> }</datalist>
+                                <div class="bar">
+                                    <span class="meta small">"Pick a time:"</span>
+                                    for p in presets { <button type="button" class="chip" data-v=(p) onclick="document.getElementById('rt-schedule').value=this.dataset.v">(p)</button> }
+                                </div>
+                                <label>(if e.is_task { "Instructions: what the agent should do" } else { "Instructions (empty: the built-in CI instructions)" })
+                                    <textarea id="rt-prompt" placeholder="e.g. Summarise what merged yesterday and list pull requests waiting on me.">(e.prompt)</textarea>
+                                </label>
+                                <label>"Starts in folder (tasks; empty: a temp folder)"<input type="text" id="rt-workdir" value=(e.workdir) placeholder="/path/to/checkout"></label>
+                                <div class="bar"><button class="primary" data-act=(save) onclick="rtSave(this)">"Save"</button><span class="meta small">(e.hint)</span></div>
+                            </div>
+                        </div>
+                        <div class="panel">
+                            <b>"Projects"</b>
+                            <div class="bar">
+                                for (label, act) in e.projects { <button data-act=(act) onclick="actBtn(this)">(label)</button> }
+                                for (label, on, act) in e.flags { <button data-act=(act) onclick="actBtn(this)">(if on { "☑ " } else { "☐ " })(label)</button> }
+                            </div>
+                            <div class="bar">
+                                <input id="agent-globs" value=(e.globs) placeholder="globs: github.com/me/** !*/*/old" size="48">
+                                <button data-act=(globs_act) data-from="agent-globs" data-field="globs" onclick="actBtn(this)">"Save globs"</button>
+                            </div>
+                            <details>
+                                <summary>"Repositories: "(count)</summary>
+                                <div class="bar">
+                                    <button data-act=(only) onclick="actBtn(this)">"Only checked"</button>
+                                    <button data-act=(all) onclick="actBtn(this)">"All again"</button>
+                                </div>
+                                for e in errors { <div class="err">(e)</div> }
+                                <table>
+                                    for r in repos {
+                                        <tr>
+                                            <td><button data-act=(r.toggle) onclick="actBtn(this)">(if r.on { "☑ " } else { "☐ " })(r.key)</button></td>
+                                            <td class="meta">(r.tags)</td>
+                                        </tr>
+                                    }
+                                </table>
+                            </details>
+                        </div>
                     }
-                </p>
-                <div class=(if bad { "err" } else { "meta" })>(title)</div>
-                <pre>(md)</pre>
-            }
+                    if !bars.is_empty() {
+                        <div class="panel">
+                            <b>"Needs you, per run"</b>
+                            <div class="bars">
+                                for (n, h) in bars {
+                                    <span class="bar" title=(format!("{n} items")) style=(format!("display:inline-block;width:10px;margin-right:2px;background:var(--err);height:{h}px"))></span>
+                                }
+                            </div>
+                        </div>
+                    }
+                    if let Some((title, md, bad)) = report {
+                        <div class="panel">
+                            <b>"Latest report"</b>
+                            <div class="bar">
+                                for (label, act, bad) in picks {
+                                    <button data-act=(act) onclick="actBtn(this)" class=(if bad { "err" } else { "" })>(label)</button>
+                                }
+                            </div>
+                            <div class=(if bad { "err" } else { "meta" })>(title)</div>
+                            <div class="md">(Unescaped::new_unchecked(crate::markdown::to_html(&md)))</div>
+                        </div>
+                    }
+                </div>
+            </div>
         )
     })
 }

@@ -36,12 +36,14 @@ the [original README](https://github.com/sorinirimies/gitkraft#readme).
   stops answering is dropped after about a minute.
 - **Image diffs.** PNG, JPEG, GIF, WebP, BMP, ICO and SVG are shown before / after, side by
   side, with pixel and file sizes. SVG can be switched to its text diff.
-- **AI commit message.** The ✨ button fills in *Summary* and *Description* for the staged
-  changes. By default it sends them (a list of all files plus their diffs, shortened if
-  huge) to Codex CLI with `gpt-6-luna`, using the existing Codex login. With
-  `"commit_message_backend": "api"` it uses the original's AI API instead (Anthropic or an
-  OpenAI-compatible endpoint, styled by `.gitkraft/ai.toml`). The TUI's draft key follows
-  the same setting.
+- **AI commit message.** ✨ drafts *Summary* and *Description* for the staged changes.
+  Open **AI settings** next to **Hub** at the top right, even before opening a repository.
+  Pick a provider and model, sign in to GitHub Copilot, or use **Find models** for available
+  cloud and local models (including Ollama and LM Studio). API keys are saved in the system
+  keyring. In API mode, the model can also request tracked file contents and recent commits
+  through read-only tools. `.gitkraft/ai.toml` sets the message style.
+  **Use CLI command instead of API** switches to Codex CLI or your own command.
+  The TUI draft key uses the same settings.
 - **Commit box** with a multi-line *Description*, *Commit to ‹branch›* and an optional
   **Push after commit**.
 - **Safer discard.** The trash button asks for confirmation; for a new file it offers to
@@ -63,11 +65,10 @@ In the GUI `settings.json` (open it with **Ctrl/Cmd + ,**):
   // null uses the built-in `codex exec --model gpt-6-luna` command.
   "commit_message_command": null,
 
-  // Where the ✨ button gets the message: "agent" (default) runs commit_message_command,
-  // "api" calls the AI API. Its key comes from ANTHROPIC_API_KEY / OPENAI_API_KEY or
-  // `gitkraft-tui ai-key anthropic` (system keyring); GITKRAFT_AI_PROVIDER,
-  // GITKRAFT_AI_MODEL and GITKRAFT_AI_BASE_URL pick the provider, model and endpoint.
-  "commit_message_backend": "agent",
+  // "api" (default) uses the model selected in AI settings. The saved choice in
+  // ai-model.toml takes precedence over GITKRAFT_AI_PROVIDER, GITKRAFT_AI_MODEL and
+  // GITKRAFT_AI_BASE_URL. An existing "agent" setting keeps using the command above.
+  "commit_message_backend": "api",
 
   // Remembered state of the "Push after commit" checkbox.
   "push_after_commit": false,
@@ -125,11 +126,14 @@ git merge upstream/main
 - **Изменения в картинках.** PNG, JPEG, GIF, WebP, BMP, ICO и SVG показываются «было /
   стало» рядом, с размерами в пикселях и байтах. SVG можно переключить на текстовый дифф.
 - **Сообщение коммита от ИИ.** Кнопка ✨ заполняет *Summary* и *Description* по
-  staged-изменениям. По умолчанию отправляет их (список всех файлов и их диффы, слишком
-  большие — укороченными) в Codex CLI с моделью `gpt-6-luna`. Генерация использует сохранённую
-  авторизацию Codex. С `"commit_message_backend": "api"` запрос идёт в AI API оригинала
-  (Anthropic или OpenAI-совместимый сервер, стиль задаёт `.gitkraft/ai.toml`). Клавиша
-  черновика в TUI следует той же настройке.
+  staged-изменениям. **AI settings** находится справа вверху рядом с **Hub** и доступна
+  даже без открытого репозитория. Можно выбрать провайдера и модель, войти через GitHub
+  Copilot или найти доступные облачные и локальные модели (включая Ollama и LM Studio)
+  через **Find models**. Ключи сохраняются в системном хранилище. В режиме API модель
+  также может запросить содержимое отслеживаемых файлов и недавние коммиты в режиме
+  чтения. Стиль сообщения задаёт `.gitkraft/ai.toml`. Галочка **Use CLI command instead
+  of API** переключает генерацию на Codex CLI или свою команду. Клавиша черновика в TUI
+  использует те же настройки.
 - **Панель коммита** с многострочным *Description*, кнопкой *Commit to ‹ветка›* и галочкой
   **Push after commit** (push сразу после коммита).
 - **Безопасная отмена изменений.** Корзина спрашивает подтверждение; для нового файла
@@ -147,11 +151,10 @@ git merge upstream/main
 
 - `commit_message_command` — команда, которая получает изменения на stdin и печатает
   сообщение коммита. Значение `null` включает встроенную команду `codex exec --model gpt-6-luna`;
-- `commit_message_backend` — откуда кнопка ✨ берёт сообщение: `"agent"` (по умолчанию,
-  команда выше) или `"api"` (AI API; ключ — из `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` или
-  сохранённый командой `gitkraft-tui ai-key anthropic` в системном хранилище ключей;
-  провайдер, модель и адрес — `GITKRAFT_AI_PROVIDER`, `GITKRAFT_AI_MODEL`,
-  `GITKRAFT_AI_BASE_URL`);
+- `commit_message_backend` — `"api"` по умолчанию. Выбор в **AI settings** сохраняется
+  в `ai-model.toml` и имеет приоритет над `GITKRAFT_AI_PROVIDER`, `GITKRAFT_AI_MODEL`
+  и `GITKRAFT_AI_BASE_URL`. Если ранее был сохранён `"agent"`, продолжит работать
+  команда выше, пока вы не снимете галочку в **AI settings**;
 - `push_after_commit` — состояние галочки *Push after commit*;
 - `layout_style` — `"two-pane"` (по умолчанию) или `"classic"`.
 

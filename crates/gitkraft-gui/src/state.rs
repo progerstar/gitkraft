@@ -606,6 +606,31 @@ impl RepoTab {
 /// Top-level application state for the GitKraft GUI.
 #[derive(Debug)]
 pub struct GitKraft {
+    // ── Branch sheet and search boxes ─────────────────────────────────────
+    /// The branch sheet (bottom right) is open.
+    pub branch_sheet_open: bool,
+    /// The sheet shows remote branches too and is tall.
+    pub branch_sheet_expanded: bool,
+    /// Search text in the sheet.
+    pub branch_sheet_query: String,
+    /// Search text over the sidebar's local and remote branches.
+    pub branch_filter: String,
+    /// Search text over the sidebar's stashes.
+    pub stash_filter: String,
+    // ── AI drafts ─────────────────────────────────────────────────────────
+    /// AI settings are shared between the classic and two-pane layouts.
+    pub show_ai_settings: bool,
+    pub commit_message_backend: gitkraft_settings::persistence::CommitMessageBackend,
+    /// The model picked for drafts (saved in `ai-model.toml`).
+    pub ai_choice: gitkraft_hub::ai::AiChoice,
+    /// The API key being typed (never kept after it is saved).
+    pub ai_key_input: String,
+    /// Models found on this machine and for the keys set; `None` until looked for.
+    pub ai_found: Option<Vec<gitkraft_hub::ai::Found>>,
+    /// A look for models is running.
+    pub ai_discovering: bool,
+    /// A Copilot sign-in waiting for the user to approve the code on github.com.
+    pub ai_device: Option<gitkraft_hub::copilot::Device>,
     // ── Tabs ──────────────────────────────────────────────────────────────
     /// All open repository tabs.
     pub tabs: Vec<RepoTab>,
@@ -803,6 +828,18 @@ impl GitKraft {
         };
 
         Self {
+            show_ai_settings: false,
+            commit_message_backend: settings.commit_message_backend,
+            ai_choice: gitkraft_hub::ai::AiChoice::default(),
+            branch_sheet_open: false,
+            branch_sheet_expanded: false,
+            branch_sheet_query: String::new(),
+            branch_filter: String::new(),
+            stash_filter: String::new(),
+            ai_key_input: String::new(),
+            ai_found: None,
+            ai_discovering: false,
+            ai_device: None,
             tabs: vec![RepoTab::new_empty()],
             active_tab: 0,
 

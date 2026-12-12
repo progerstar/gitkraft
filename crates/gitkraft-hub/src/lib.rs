@@ -5,6 +5,7 @@
 //! contribution calendar.
 
 pub mod accounts;
+pub mod agent;
 pub mod agent_watch;
 pub mod ai;
 pub mod args;
@@ -14,6 +15,7 @@ pub mod checkout;
 pub mod clone;
 pub mod commit_ai;
 pub mod community;
+pub mod copilot;
 pub mod demo;
 pub mod dispatch;
 pub mod fuzzy;

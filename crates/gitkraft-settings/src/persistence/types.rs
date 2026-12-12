@@ -104,9 +104,9 @@ pub struct AppSettings {
 #[serde(rename_all = "lowercase")]
 pub enum CommitMessageBackend {
     /// The local agent command (`commit_message_command`).
-    #[default]
     Agent,
     /// The AI API of the hub (Anthropic or an OpenAI-compatible endpoint).
+    #[default]
     Api,
 }
 
@@ -228,15 +228,15 @@ mod theme_tests {
     }
 
     #[test]
-    fn commit_message_backend_defaults_to_the_agent_and_reads_api() {
+    fn commit_message_backend_defaults_to_api_and_keeps_explicit_command() {
         let s: AppSettings =
             serde_json::from_str(r#"{"recent_repos": []}"#).expect("settings without it");
-        assert_eq!(s.commit_message_backend, CommitMessageBackend::Agent);
-        let s: AppSettings =
-            serde_json::from_str(r#"{"recent_repos": [], "commit_message_backend": "api"}"#)
-                .expect("api");
         assert_eq!(s.commit_message_backend, CommitMessageBackend::Api);
+        let s: AppSettings =
+            serde_json::from_str(r#"{"recent_repos": [], "commit_message_backend": "agent"}"#)
+                .expect("agent");
+        assert_eq!(s.commit_message_backend, CommitMessageBackend::Agent);
         let json = serde_json::to_string(&AppSettings::default()).expect("json");
-        assert!(json.contains(r#""commit_message_backend":"agent""#));
+        assert!(json.contains(r#""commit_message_backend":"api""#));
     }
 }

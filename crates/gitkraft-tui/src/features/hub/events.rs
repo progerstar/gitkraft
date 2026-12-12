@@ -156,7 +156,10 @@ pub fn key_outcome(hub: &mut HubState, key: KeyEvent) -> Outcome {
 fn prompt_key(hub: &mut HubState, key: KeyEvent) {
     let Some(p) = hub.prompt.as_mut() else { return };
     match key.code {
-        KeyCode::Esc => hub.prompt = None,
+        KeyCode::Esc => {
+            hub.prompt = None;
+            hub.agent_walk.clear();
+        }
         KeyCode::Enter => hub.submit_prompt(),
         KeyCode::Backspace => {
             p.buffer.pop();
@@ -490,6 +493,58 @@ fn agents_key(hub: &mut HubState, key: KeyEvent) -> Outcome {
                 buffer: String::new(),
             });
             return Outcome::Stay;
+        }
+        KeyCode::Char('E') => {
+            hub.edit_routine();
+            return Outcome::Stay;
+        }
+        KeyCode::Char('D') => {
+            hub.prompt = Some(hub.agent_prompt(PromptPurpose::AgentDescription));
+            return Outcome::Stay;
+        }
+        KeyCode::Char('T') => {
+            hub.prompt = Some(Prompt {
+                purpose: PromptPurpose::AgentStarter,
+                buffer: String::new(),
+            });
+            return Outcome::Stay;
+        }
+        KeyCode::Char('N') => {
+            hub.prompt = Some(Prompt {
+                purpose: PromptPurpose::NewCiJob,
+                buffer: String::new(),
+            });
+            return Outcome::Stay;
+        }
+        KeyCode::Char('t') => {
+            hub.prompt = Some(Prompt {
+                purpose: PromptPurpose::AgentSchedule,
+                buffer: hub
+                    .agents
+                    .job()
+                    .map(|j| j.schedule.clone())
+                    .unwrap_or_default(),
+            });
+            return Outcome::Stay;
+        }
+        KeyCode::Char('w') => {
+            hub.prompt = Some(Prompt {
+                purpose: PromptPurpose::AgentWorkdir,
+                buffer: hub
+                    .agents
+                    .job()
+                    .and_then(|j| j.workdir.clone())
+                    .unwrap_or_default(),
+            });
+            return Outcome::Stay;
+        }
+        KeyCode::Char('c') => match hub.agents.job().map(|j| j.kind.next()) {
+            Some(k) => hub.agents.set_kind(k),
+            None => Err("no routine selected: press n to create one".to_string()),
+        },
+        KeyCode::Char('b') => {
+            let on = !hub.agents.service_on();
+            hub.agents.set_service(on)
         }
         KeyCode::Char('d') | KeyCode::Delete => {
             hub.ask(Action::DeleteJob);

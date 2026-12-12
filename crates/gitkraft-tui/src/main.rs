@@ -69,6 +69,7 @@ fn run_command(cmd: Cmd) -> anyhow::Result<()> {
             json,
         )),
         Cmd::AiKey { provider } => print(ai_key(&provider)),
+        Cmd::AiLogin => print(ai_login()),
         Cmd::Completions { shell } => {
             print!("{}", gitkraft_tui::forge_cli::completions(shell));
             Ok(())
@@ -87,28 +88,53 @@ fn run_command(cmd: Cmd) -> anyhow::Result<()> {
 
 /// Reads a key from stdin and files it in the keyring.
 fn ai_key(provider: &str) -> anyhow::Result<String> {
-    use gitkraft_platforms::credentials::{SecretStore, SystemKeyring};
-    let p = gitkraft_hub::ai::Provider::parse(provider)
-        .ok_or_else(|| anyhow::anyhow!("provider must be anthropic or openai"))?;
+    let p = gitkraft_hub::ai::Preset::parse(provider).ok_or_else(|| {
+        let ids: Vec<_> = gitkraft_hub::ai::Preset::ALL.iter().map(|p| p.id).collect();
+        anyhow::anyhow!("provider must be one of: {}", ids.join(", "))
+    })?;
     let mut key = String::new();
     std::io::stdin().read_line(&mut key)?;
     let key = key.trim();
     if key.is_empty() {
-        anyhow::bail!(
-            "no key on stdin: `pbpaste | gitkraft-tui ai-key {}`",
-            p.name()
-        );
+        anyhow::bail!("no key on stdin: `pbpaste | gitkraft-tui ai-key {}`", p.id);
     }
-    SystemKeyring
-        .set(
-            &format!("ai.{}", p.name()),
-            &gitkraft_platforms::Secret::new(key),
-        )
-        .map_err(|e| anyhow::anyhow!(e))?;
+    p.save_key(key).map_err(|e| anyhow::anyhow!(e))?;
     Ok(format!(
         "stored the {} key in the system keyring\n",
-        p.name()
+        p.label
     ))
+}
+
+/// GitHub Copilot sign-in: shows the code, waits for the approval, files the token in the keyring.
+fn ai_login() -> anyhow::Result<String> {
+    use gitkraft_hub::copilot::{self, Poll};
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(async {
+        let http = gitkraft_platforms::ReqwestClient::new().map_err(|e| anyhow::anyhow!(e))?;
+        let client = gitkraft_platforms::DynClient::new(http);
+        let d = copilot::start(&client).await.map_err(|e| anyhow::anyhow!(e))?;
+        eprintln!("Open {} and enter the code: {}", d.verification_uri, d.user_code);
+        let _ = gitkraft_hub::browser::open(&d.verification_uri);
+        let mut every = d.interval;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(d.expires_in);
+        while std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_secs(every)).await;
+            match copilot::poll(&client, &d.device_code).await.map_err(|e| anyhow::anyhow!(e))? {
+                Poll::Pending => {}
+                Poll::SlowDown(n) => every = n.max(every + 5),
+                Poll::Done(token) => {
+                    gitkraft_hub::ai::Preset::parse("copilot")
+                        .ok_or_else(|| anyhow::anyhow!("no copilot preset"))?
+                        .save_key(&token)
+                        .map_err(|e| anyhow::anyhow!(e))?;
+                    return Ok("signed in to GitHub Copilot; pick it as the provider in the GUI, or set GITKRAFT_AI_BASE_URL=https://api.individual.githubcopilot.com\n".to_string());
+                }
+            }
+        }
+        anyhow::bail!("the code expired: run it again")
+    })
 }
 
 fn main() -> anyhow::Result<()> {

@@ -87,6 +87,20 @@ pub enum Message {
     // ── Branches ──────────────────────────────────────────────────────────
     /// User clicked a branch name → checkout that branch.
     CheckoutBranch(String),
+    /// Open or close the branch sheet in the status bar.
+    ToggleBranchSheet,
+    /// Close the branch sheet.
+    CloseBranchSheet,
+    /// Grow the branch sheet to show remote branches, or shrink it.
+    ToggleBranchSheetExpanded,
+    /// The branch sheet search text changed.
+    BranchSheetQuery(String),
+    /// A branch was picked in the sheet (name, is remote).
+    BranchSheetCheckout(String, bool),
+    /// The sidebar branch search text changed.
+    BranchFilter(String),
+    /// The sidebar stash search text changed.
+    StashFilter(String),
     /// Async checkout completed.
     BranchCheckedOut(Result<(), String>),
     /// User submitted the new-branch form.
@@ -179,6 +193,32 @@ pub enum Message {
     CommitMessageChanged(String),
     /// User clicked "Commit".
     CreateCommit,
+    /// Open or close the commit AI settings dialog.
+    ToggleAiSettings,
+    /// Choose the CLI command instead of the selected API model.
+    AiUseCommand(bool),
+    /// The AI provider for drafts was picked.
+    AiPresetPicked(gitkraft_hub::ai::Preset),
+    /// Open the page where the selected provider's key is made.
+    AiGetKey,
+    /// Look for the models that are available (keys, local servers).
+    AiDiscover,
+    /// What was found.
+    AiDiscovered(Vec<gitkraft_hub::ai::Found>),
+    /// Start the GitHub Copilot sign-in.
+    AiSignIn,
+    /// GitHub gave a device code to approve (or refused).
+    AiDeviceCode(Result<gitkraft_hub::copilot::Device, String>),
+    /// The sign-in ended: the GitHub token, or why not.
+    AiSignedIn(Result<String, String>),
+    /// One found model was picked: provider, endpoint, model.
+    AiModelPicked(gitkraft_hub::ai::Provider, String, String),
+    /// The AI model box changed.
+    AiModelInput(String),
+    /// The AI key box changed.
+    AiKeyInput(String),
+    /// Store the typed key in the system keyring.
+    AiSaveKey,
     /// Async commit creation completed.
     CommitCreated(Result<(), String>),
     /// User edited the multi-line commit description.

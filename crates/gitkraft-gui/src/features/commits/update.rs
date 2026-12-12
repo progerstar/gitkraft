@@ -153,6 +153,193 @@ pub(crate) fn update(state: &mut GitKraft, message: Message) -> Task<Message> {
 
         Message::CommitMessageChanged(msg) => set_field!(state, commit_message, msg),
 
+        Message::ToggleAiSettings => {
+            state.show_ai_settings = !state.show_ai_settings;
+            state.ai_key_input.clear();
+            if state.show_ai_settings {
+                // The user may also have edited settings.json outside the GUI.
+                if let Ok(settings) = gitkraft_settings::persistence::load_settings() {
+                    state.commit_message_backend = settings.commit_message_backend;
+                }
+                use gitkraft_hub::ai::{AiChoice, AiConfig};
+                let config = AiChoice::load().apply(AiConfig::from_env(&|k| std::env::var(k).ok()));
+                state.ai_choice = AiChoice {
+                    provider: Some(config.provider.name().into()),
+                    base_url: Some(config.base_url),
+                    model: Some(config.model),
+                };
+            }
+            Task::none()
+        }
+        Message::AiUseCommand(use_command) => {
+            use gitkraft_settings::persistence::{CommitMessageBackend, update_settings};
+            let backend = if use_command {
+                CommitMessageBackend::Agent
+            } else {
+                CommitMessageBackend::Api
+            };
+            match update_settings(|s| s.commit_message_backend = backend) {
+                Ok(()) => {
+                    state.commit_message_backend = backend;
+                    state.ai_key_input.clear();
+                }
+                Err(e) => {
+                    state.active_tab_mut().error_message =
+                        Some(format!("Could not save the AI backend: {e}"))
+                }
+            }
+            Task::none()
+        }
+        Message::AiPresetPicked(p) => {
+            // A new provider has other models: start from its default.
+            state.ai_key_input.clear();
+            state.ai_choice = p.choice();
+            save_ai_choice(state);
+            Task::none()
+        }
+        Message::AiSignIn => {
+            state.active_tab_mut().status_message =
+                Some("Asking GitHub for a sign-in code…".into());
+            Task::perform(
+                async {
+                    let http =
+                        gitkraft_platforms::ReqwestClient::new().map_err(|e| e.to_string())?;
+                    gitkraft_hub::copilot::start(&gitkraft_platforms::DynClient::new(http)).await
+                },
+                Message::AiDeviceCode,
+            )
+        }
+        Message::AiDeviceCode(Err(e)) => {
+            state.active_tab_mut().error_message = Some(format!("Sign-in failed: {e}"));
+            Task::none()
+        }
+        Message::AiDeviceCode(Ok(device)) => {
+            let _ = gitkraft_hub::browser::open(&device.verification_uri);
+            state.active_tab_mut().status_message = Some(format!(
+                "Enter {} on {} (code copied)",
+                device.user_code, device.verification_uri
+            ));
+            let copy = iced::clipboard::write::<Message>(device.user_code.clone());
+            let wait = device.clone();
+            state.ai_device = Some(device);
+            let poll = Task::perform(
+                async move {
+                    let http =
+                        gitkraft_platforms::ReqwestClient::new().map_err(|e| e.to_string())?;
+                    let client = gitkraft_platforms::DynClient::new(http);
+                    let mut every = wait.interval;
+                    let deadline =
+                        std::time::Instant::now() + std::time::Duration::from_secs(wait.expires_in);
+                    while std::time::Instant::now() < deadline {
+                        tokio::time::sleep(std::time::Duration::from_secs(every)).await;
+                        match gitkraft_hub::copilot::poll(&client, &wait.device_code).await? {
+                            gitkraft_hub::copilot::Poll::Pending => {}
+                            gitkraft_hub::copilot::Poll::SlowDown(n) => every = n.max(every + 5),
+                            gitkraft_hub::copilot::Poll::Done(t) => return Ok(t),
+                        }
+                    }
+                    Err("the code expired: sign in again".to_string())
+                },
+                Message::AiSignedIn,
+            );
+            Task::batch([copy, poll])
+        }
+        Message::AiSignedIn(result) => {
+            state.ai_device = None;
+            let copilot = gitkraft_hub::ai::Preset::parse("copilot");
+            let tab = state.active_tab_mut();
+            match (result, copilot) {
+                (Ok(token), Some(p)) => match p.save_key(&token) {
+                    Ok(()) => {
+                        tab.error_message = None;
+                        tab.status_message = Some("Signed in to GitHub Copilot".into());
+                        return Task::done(Message::AiDiscover);
+                    }
+                    Err(e) => tab.error_message = Some(format!("Could not save the sign-in: {e}")),
+                },
+                (Err(e), _) => tab.error_message = Some(format!("Sign-in failed: {e}")),
+                _ => {}
+            }
+            Task::none()
+        }
+        Message::AiGetKey => {
+            let p = current_preset(&state.ai_choice);
+            let tab = state.active_tab_mut();
+            if p.is_local() {
+                tab.status_message = Some(format!("{} runs here: no key needed", p.label));
+            } else if let Err(e) = gitkraft_hub::browser::open(p.key_url) {
+                tab.error_message = Some(format!("Could not open {}: {e}", p.key_url));
+            } else {
+                tab.status_message = Some(format!(
+                    "Make a {} key in the browser, paste it here and Save key",
+                    p.label
+                ));
+            }
+            Task::none()
+        }
+        Message::AiDiscover => {
+            if state.ai_discovering {
+                return Task::none();
+            }
+            state.ai_discovering = true;
+            Task::perform(
+                async {
+                    let Ok(http) = gitkraft_platforms::ReqwestClient::new() else {
+                        return Vec::new();
+                    };
+                    let client = gitkraft_platforms::DynClient::new(http);
+                    tokio::task::spawn_blocking(move || {
+                        futures::executor::block_on(gitkraft_hub::ai::discover(client))
+                    })
+                    .await
+                    .unwrap_or_default()
+                },
+                Message::AiDiscovered,
+            )
+        }
+        Message::AiDiscovered(found) => {
+            state.ai_discovering = false;
+            if found.is_empty() {
+                state.active_tab_mut().status_message =
+                    Some("No models found: set an API key or start Ollama / LM Studio".into());
+            }
+            state.ai_found = Some(found.clone());
+            Task::none()
+        }
+        Message::AiModelPicked(p, base, model) => {
+            state.ai_key_input.clear();
+            state.ai_choice.provider = Some(p.name().to_string());
+            state.ai_choice.base_url = Some(base.clone());
+            state.ai_choice.model = Some(model.clone());
+            save_ai_choice(state);
+            Task::none()
+        }
+        Message::AiModelInput(m) => {
+            state.ai_choice.model = (!m.trim().is_empty()).then(|| m.clone());
+            save_ai_choice(state);
+            Task::none()
+        }
+        Message::AiKeyInput(k) => {
+            state.ai_key_input = k.clone();
+            Task::none()
+        }
+        Message::AiSaveKey => {
+            let key = std::mem::take(&mut state.ai_key_input);
+            let provider = current_preset(&state.ai_choice);
+            if key.trim().is_empty() || provider.is_login() {
+                return Task::none();
+            }
+            let tab = state.active_tab_mut();
+            match provider.save_key(&key) {
+                Ok(()) => {
+                    tab.error_message = None;
+                    tab.status_message = Some(format!("{provider} key saved in the keyring"));
+                }
+                Err(e) => tab.error_message = Some(format!("Could not save the key: {e}")),
+            }
+            Task::none()
+        }
+
         Message::CreateCommit => {
             let msg;
             let staged_empty;
@@ -433,4 +620,22 @@ mod tests {
         // A description alone is not a commit message.
         assert_eq!(full_commit_message("  ", "body"), "");
     }
+}
+
+/// Writes the picked model; a failure is shown instead of lost.
+fn save_ai_choice(state: &mut GitKraft) {
+    if let Err(e) = state.ai_choice.save() {
+        state.active_tab_mut().error_message = Some(format!("Could not save the AI model: {e}"));
+    }
+}
+
+/// The preset the saved choice points at (by endpoint, else by dialect).
+pub(crate) fn current_preset(choice: &gitkraft_hub::ai::AiChoice) -> gitkraft_hub::ai::Preset {
+    use gitkraft_hub::ai::Preset;
+    choice
+        .base_url
+        .as_deref()
+        .and_then(Preset::of_url)
+        .or_else(|| choice.provider.as_deref().and_then(Preset::parse))
+        .unwrap_or(Preset::ALL[0])
 }

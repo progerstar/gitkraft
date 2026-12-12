@@ -69,7 +69,7 @@ pub fn render(
     render_jobs(a, frame, left[0], theme, hits);
     render_history(a, frame, left[1], theme);
     let right = Layout::vertical([
-        Constraint::Length(8),
+        Constraint::Length(9),
         Constraint::Min(5),
         Constraint::Length(9),
     ])
@@ -86,7 +86,11 @@ fn render_jobs(
     theme: &UiTheme,
     hits: &mut Vec<Hit>,
 ) {
-    let title = format!(" Jobs · scheduler {} ", if a.auto { "on" } else { "off" });
+    let title = format!(
+        " Routines · scheduler {} · service {} ",
+        if a.auto { "on" } else { "off" },
+        if a.service_on() { "on" } else { "off (b)" }
+    );
     let b = block(title, theme, a.pane == Pane::Jobs);
     let inner = b.inner(area);
     frame.render_widget(b, area);
@@ -101,6 +105,21 @@ fn render_jobs(
     if inner.height == 0 || inner.width == 0 {
         return;
     }
+    if let Some(w) = a.service_warning() {
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                format!(" ! {w}"),
+                Style::default().fg(theme.warning),
+            ))
+            .wrap(ratatui::widgets::Wrap { trim: true }),
+            Rect::new(
+                inner.x,
+                inner.y + inner.height.saturating_sub(3),
+                inner.width,
+                3,
+            ),
+        );
+    }
     if let Some(e) = &a.load_error {
         frame.render_widget(
             Paragraph::new(Span::styled(
@@ -114,9 +133,9 @@ fn render_jobs(
     if a.cfg.jobs.is_empty() {
         frame.render_widget(
             Paragraph::new(vec![
-                Line::from(Span::styled("No jobs yet.", muted(theme))),
+                Line::from(Span::styled("No routines yet.", muted(theme))),
                 Line::from(Span::styled(
-                    "n creates one: it checks the CI of the repositories you pick, on a schedule.",
+                    "T starts from a template (morning-digest, red-ci…), n a blank task, N a CI watch.",
                     muted(theme),
                 )),
             ])
@@ -184,7 +203,7 @@ fn render_jobs(
                     format!("{:<14}", gitkraft_core::truncate_str(&job.name, 14)),
                     row_style.add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(format!(" {}", job.schedule), dim),
+                Span::styled(format!(" {} · {}", job.kind.name(), job.schedule), dim),
             ]),
             Line::from(Span::styled(
                 format!(
@@ -248,7 +267,7 @@ fn render_settings(a: &AgentsState, frame: &mut Frame, area: Rect, theme: &UiThe
     let Some(job) = a.job() else {
         return;
     };
-    if inner.height < 5 {
+    if inner.height < 6 {
         return;
     }
     let now = chrono::Local::now().naive_local();
@@ -259,7 +278,10 @@ fn render_settings(a: &AgentsState, frame: &mut Frame, area: Rect, theme: &UiThe
             label("schedule"),
             val(format!("{}  ", job.schedule)),
             Span::styled(
-                format!("next {} · s changes", AgentsState::when(a.next(now))),
+                format!(
+                    "next {} · s presets · t type",
+                    AgentsState::when(a.next(now))
+                ),
                 muted(theme),
             ),
         ]),
@@ -278,13 +300,31 @@ fn render_settings(a: &AgentsState, frame: &mut Frame, area: Rect, theme: &UiThe
             Span::styled("  v visibility · H host", muted(theme)),
         ]),
     ];
+    let mut lines = lines;
+    lines.push(Line::from(vec![
+        label("kind"),
+        val(format!("{}  ", job.kind.name())),
+        Span::styled(
+            if job.incomplete() {
+                "needs instructions: p · c kind · w folder".to_string()
+            } else if job.kind == gitkraft_hub::agent_watch::Kind::Task {
+                format!(
+                    "starts in {} · c kind · w folder",
+                    job.workdir.as_deref().unwrap_or("a temp folder")
+                )
+            } else {
+                "c kind".to_string()
+            },
+            muted(theme),
+        ),
+    ]));
     frame.render_widget(
         Paragraph::new(lines),
-        Rect::new(inner.x, inner.y, inner.width, 3),
+        Rect::new(inner.x, inner.y, inner.width, 4),
     );
     let cells = Layout::horizontal([Constraint::Ratio(1, 5); 5]).split(Rect::new(
         inner.x,
-        inner.y + 4,
+        inner.y + 5,
         inner.width,
         1,
     ));
@@ -298,15 +338,18 @@ fn render_settings(a: &AgentsState, frame: &mut Frame, area: Rect, theme: &UiThe
     for (cell, (text, on)) in cells.iter().zip(flags) {
         frame.render_widget(check(text.to_string(), on, theme, false), *cell);
     }
-    if inner.height >= 6 {
-        let hint = if job.harness.headless() {
+    if inner.height >= 7 {
+        let live = gitkraft_hub::agent_watch::live::tail(1);
+        let hint = if a.running.is_some() && !live.is_empty() {
+            live[0].as_str()
+        } else if job.harness.headless() {
             "findings go to the harness only on hosts that allowed it: gitkraft-tui ai-allow HOST watch"
         } else {
             "this harness opens an editor with the prompt: no answer comes back here"
         };
         frame.render_widget(
             Paragraph::new(Span::styled(format!(" {hint}"), muted(theme))),
-            Rect::new(inner.x, inner.y + 5, inner.width, 1),
+            Rect::new(inner.x, inner.y + 6, inner.width, 1),
         );
     }
 }

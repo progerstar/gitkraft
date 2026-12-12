@@ -126,6 +126,20 @@ pub fn view(state: &GitKraft) -> Element<'_, Message> {
     // ── Right-hand version label (Settings / About live in the header) ──
     let mut menu = row![].align_y(Alignment::Center);
     menu = menu.push(
+        button(
+            text(if dims.minimal_toolbar {
+                "AI"
+            } else {
+                "AI settings"
+            })
+            .size(12)
+            .color(c.accent),
+        )
+        .padding([vpad, 10])
+        .style(theme::ghost_button)
+        .on_press(Message::ToggleAiSettings),
+    );
+    menu = menu.push(
         button(text("Hub").size(12).color(c.accent))
             .padding([vpad, 10])
             .style(theme::ghost_button)

@@ -20,6 +20,36 @@ pub enum Kind {
     Issue,
 }
 
+/// The thread the page named, looked up on the forge so the page cannot point at a made-up one.
+async fn find_thread<C: gitkraft_platforms::HttpClient>(
+    backend: &gitkraft_platforms::Backend<C>,
+    repo: &RepoId,
+    number: u64,
+    id: &str,
+) -> Result<gitkraft_platforms::model::ReviewThread, String> {
+    backend
+        .review_threads(repo, number)
+        .await
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|t| t.id == id)
+        .ok_or_else(|| "that conversation no longer exists: reload the page".to_string())
+}
+
+/// One line comment of a review that is sent in one piece.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct BatchComment {
+    /// The file.
+    pub path: String,
+    /// Line in the version `side` names.
+    pub line: u32,
+    /// `old` for a removed line, anything else for the new version.
+    #[serde(default)]
+    pub side: String,
+    /// The comment.
+    pub body: String,
+}
+
 /// One action of the page.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -32,6 +62,36 @@ pub enum ActionRequest {
         /// Parent folder.
         #[serde(default)]
         into: Option<String>,
+    },
+    /// Open an issue; the page then shows it.
+    NewIssue {
+        /// `host/owner/name`.
+        repo: String,
+        /// Title.
+        title: String,
+        /// Markdown description.
+        #[serde(default)]
+        body: String,
+        /// Labels to put on it, like `bug good-first-issue`.
+        #[serde(default)]
+        labels: String,
+    },
+    /// Open a pull (merge) request; the page then shows it.
+    NewPr {
+        /// `host/owner/name`.
+        repo: String,
+        /// Title.
+        title: String,
+        /// Markdown description.
+        #[serde(default)]
+        body: String,
+        /// Branch with the changes.
+        head: String,
+        /// Branch they go into.
+        base: String,
+        /// Open it as a draft.
+        #[serde(default)]
+        draft: bool,
     },
     /// Post a comment.
     Comment {
@@ -54,6 +114,45 @@ pub enum ActionRequest {
         line: usize,
         /// The comment.
         body: String,
+    },
+    /// Answer a conversation on a line of a pull request.
+    ThreadReply {
+        /// `host/owner/name`.
+        repo: String,
+        /// Number.
+        number: u64,
+        /// Id of the thread, as the forge gave it.
+        thread: String,
+        /// The answer.
+        body: String,
+        /// Resolve the conversation after answering.
+        #[serde(default)]
+        resolve: bool,
+    },
+    /// Resolve a conversation, or open it again.
+    ThreadResolve {
+        /// `host/owner/name`.
+        repo: String,
+        /// Number.
+        number: u64,
+        /// Id of the thread.
+        thread: String,
+        /// `true` resolves, `false` reopens.
+        resolved: bool,
+    },
+    /// Send a review: a verdict, a note and every line comment collected for it.
+    ReviewBatch {
+        /// `host/owner/name`.
+        repo: String,
+        /// Number.
+        number: u64,
+        /// `approve`, `request_changes` or `comment`.
+        verdict: String,
+        /// Note.
+        #[serde(default)]
+        body: String,
+        /// The line comments.
+        comments: Vec<BatchComment>,
     },
     /// Comment on a GitHub discussion.
     DiscussionComment {
@@ -300,6 +399,9 @@ pub enum ActionRequest {
     AgentAdd {
         /// Its name.
         name: String,
+        /// `ci` or `task` (default `ci`).
+        #[serde(default)]
+        kind: Option<String>,
     },
     /// Set the model of the selected agent job.
     AgentModel {
@@ -373,7 +475,98 @@ pub async fn perform_to(
         let r = session.add_repo(dest.canonicalize().unwrap_or(dest));
         return Ok((format!("cloned into {shown}"), Some(format!("/git?r={r}"))));
     }
+    if matches!(
+        req,
+        ActionRequest::NewIssue { .. } | ActionRequest::NewPr { .. }
+    ) {
+        if session.is_demo() {
+            return Err("the demo is read-only".into());
+        }
+        let out = create_item(session, req).await;
+        session.invalidate();
+        return out.map(|(m, goto)| (m, Some(goto)));
+    }
     perform_inner(session, req).await.map(|m| (m, None))
+}
+
+/// Opens an issue or a pull request; what to say and the page that shows it.
+async fn create_item(session: &Session, req: ActionRequest) -> Result<(String, String), String> {
+    let hub = session.hub();
+    match req {
+        ActionRequest::NewIssue {
+            repo,
+            title,
+            body,
+            labels,
+        } => {
+            let repo = repo_of(&repo)?;
+            let backend = hub.backend(&repo.host).ok_or("no account for this host")?;
+            let edit = if labels.trim().is_empty() {
+                None
+            } else {
+                // `bug docs` means add both, the same grammar as the Labels button
+                let text: Vec<String> = labels
+                    .split(|c: char| c == ',' || c.is_whitespace())
+                    .filter(|l| !l.is_empty())
+                    .map(|l| format!("+{}", l.trim_start_matches('+')))
+                    .collect();
+                Some(gitkraft_hub::labels::parse(&text.join(" "))?)
+            };
+            let issue = backend
+                .create_issue(&repo, &title, &body)
+                .await
+                .map_err(|e| e.to_string())?;
+            let mut note = format!("opened #{}", issue.number);
+            if let Some(e) = edit
+                && let Err(err) = backend
+                    .edit_labels(&repo, ItemKind::Issue, issue.number, &e.add, &e.remove)
+                    .await
+            {
+                note = format!("{note}, but the labels failed: {err}");
+            }
+            Ok((
+                note,
+                format!(
+                    "/issue?repo={}&n={}",
+                    gitkraft_platforms::platform::url_encode(&repo.key()),
+                    issue.number
+                ),
+            ))
+        }
+        ActionRequest::NewPr {
+            repo,
+            title,
+            body,
+            head,
+            base,
+            draft,
+        } => {
+            let repo = repo_of(&repo)?;
+            let backend = hub.backend(&repo.host).ok_or("no account for this host")?;
+            let pr = backend
+                .create_pull_request(
+                    &repo,
+                    &gitkraft_platforms::model::NewPullRequest {
+                        title,
+                        body,
+                        head: head.trim().to_string(),
+                        base: base.trim().to_string(),
+                        draft,
+                    },
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok((
+                format!("opened #{}", pr.number),
+                format!(
+                    "/pr?repo={}&n={}",
+                    gitkraft_platforms::platform::url_encode(&repo.key()),
+                    pr.number
+                ),
+            ))
+        }
+        _ => Err("unexpected action".into()),
+    }
 }
 
 /// Plans (as `gitkraft-tui clone` and the GUI do) and runs a clone; the new checkout.
@@ -456,6 +649,100 @@ async fn perform_inner(session: &Session, req: ActionRequest) -> Result<String, 
                 .comment_on_line(&repo, number, &anchor, body.trim())
                 .await
                 .map(|()| format!("commented on {}:{}", anchor.path, anchor.line))
+        }
+        ActionRequest::ThreadReply {
+            repo,
+            number,
+            thread,
+            body,
+            resolve,
+        } => {
+            if body.trim().is_empty() {
+                return Err("a reply needs some text".into());
+            }
+            let repo = repo_of(&repo)?;
+            let backend = hub.backend(&repo.host).ok_or("no account for this host")?;
+            let t = find_thread(backend, &repo, number, &thread).await?;
+            backend
+                .reply_in_thread(&repo, number, &t, body.trim())
+                .await
+                .map_err(|e| e.to_string())?;
+            let out = if resolve {
+                backend
+                    .set_thread_resolved(&repo, number, &t, true)
+                    .await
+                    .map(|()| "replied and resolved".to_string())
+                    .map_err(|e| format!("answered, but resolving failed: {e}"))
+            } else {
+                Ok("replied".to_string())
+            };
+            session.invalidate();
+            return out;
+        }
+        ActionRequest::ThreadResolve {
+            repo,
+            number,
+            thread,
+            resolved,
+        } => {
+            let repo = repo_of(&repo)?;
+            let backend = hub.backend(&repo.host).ok_or("no account for this host")?;
+            let t = find_thread(backend, &repo, number, &thread).await?;
+            let out = backend
+                .set_thread_resolved(&repo, number, &t, resolved)
+                .await
+                .map(|()| if resolved { "resolved" } else { "reopened" }.to_string())
+                .map_err(|e| e.to_string());
+            session.invalidate();
+            return out;
+        }
+        ActionRequest::ReviewBatch {
+            repo,
+            number,
+            verdict,
+            body,
+            comments,
+        } => {
+            let repo = repo_of(&repo)?;
+            let backend = hub.backend(&repo.host).ok_or("no account for this host")?;
+            let verdict = args::verdict(&verdict)?;
+            if verdict == ReviewVerdict::RequestChanges
+                && body.trim().is_empty()
+                && comments.is_empty()
+            {
+                return Err("requesting changes needs a note or a comment".into());
+            }
+            if verdict == ReviewVerdict::Comment && body.trim().is_empty() && comments.is_empty() {
+                return Err("an empty review: add a note or a line comment".into());
+            }
+            let n = comments.len();
+            let drafts: Vec<gitkraft_platforms::model::DraftComment> = comments
+                .into_iter()
+                .map(|c| gitkraft_platforms::model::DraftComment {
+                    at: gitkraft_platforms::diffpos::Anchor {
+                        path: c.path,
+                        line: c.line,
+                        side: if c.side == "old" {
+                            gitkraft_platforms::diffpos::Side::Old
+                        } else {
+                            gitkraft_platforms::diffpos::Side::New
+                        },
+                    },
+                    body: c.body.trim().to_string(),
+                })
+                .collect();
+            let out = backend
+                .submit_review_with_comments(&repo, number, verdict, body.trim(), &drafts)
+                .await
+                .map(|()| {
+                    format!(
+                        "review sent with {n} line comment{}",
+                        if n == 1 { "" } else { "s" }
+                    )
+                })
+                .map_err(|e| e.to_string());
+            session.invalidate();
+            return out;
         }
         ActionRequest::DiscussionComment { repo, number, body } => {
             if body.trim().is_empty() {
@@ -650,7 +937,10 @@ async fn perform_inner(session: &Session, req: ActionRequest) -> Result<String, 
                 .await
                 .map(|()| format!("labels of #{number} changed"))
         }
-        ActionRequest::Git { .. } | ActionRequest::Clone { .. } => {
+        ActionRequest::Git { .. }
+        | ActionRequest::Clone { .. }
+        | ActionRequest::NewIssue { .. }
+        | ActionRequest::NewPr { .. } => {
             return Err("unexpected action".into());
         }
         ActionRequest::Rerun {
@@ -787,8 +1077,14 @@ async fn perform_inner(session: &Session, req: ActionRequest) -> Result<String, 
         ActionRequest::Agent { op } => {
             return session.with_agents(|a| a.apply(&op));
         }
-        ActionRequest::AgentAdd { name } => {
-            return session.with_agents(|a| a.add_job(&name));
+        ActionRequest::AgentAdd { name, kind } => {
+            let kind = match kind.as_deref().filter(|k| !k.is_empty()) {
+                None => gitkraft_hub::agent_watch::Kind::Ci,
+                Some(k) => {
+                    gitkraft_hub::agent_watch::Kind::parse(k).ok_or("kind is `ci` or `task`")?
+                }
+            };
+            return session.with_agents(|a| a.add_routine(&name, kind));
         }
         ActionRequest::AgentModel { model } => {
             return session.with_agents(|a| a.set_model(&model));

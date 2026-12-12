@@ -279,6 +279,19 @@ impl GitKraft {
             | Message::CreateCommit
             | Message::CommitCreated(_)
             | Message::CommitDescriptionAction(_)
+            | Message::ToggleAiSettings
+            | Message::AiUseCommand(_)
+            | Message::AiPresetPicked(_)
+            | Message::AiGetKey
+            | Message::AiDiscover
+            | Message::AiDiscovered(_)
+            | Message::AiSignIn
+            | Message::AiDeviceCode(_)
+            | Message::AiSignedIn(_)
+            | Message::AiModelPicked(..)
+            | Message::AiModelInput(_)
+            | Message::AiKeyInput(_)
+            | Message::AiSaveKey
             | Message::GenerateCommitMessage
             | Message::CommitMessageGenerated(_, _)
             | Message::TogglePushAfterCommit(_) => {
@@ -1721,6 +1734,9 @@ impl GitKraft {
                 // Also dismiss context menu and search overlay on Escape.
                 tab.context_menu = None;
                 self.show_about = false;
+                self.branch_sheet_open = false;
+                self.show_ai_settings = false;
+                self.ai_key_input.clear();
                 if self.search_visible {
                     self.search_visible = false;
                     self.search_query = String::new();
@@ -1790,6 +1806,41 @@ impl GitKraft {
             Message::HoverCommit(idx) => {
                 self.active_tab_mut().hovered_commit = *idx;
                 Task::none()
+            }
+
+            Message::ToggleBranchSheet => {
+                self.branch_sheet_open = !self.branch_sheet_open;
+                self.branch_sheet_query.clear();
+                Task::none()
+            }
+            Message::CloseBranchSheet => {
+                self.branch_sheet_open = false;
+                Task::none()
+            }
+            Message::ToggleBranchSheetExpanded => {
+                self.branch_sheet_expanded = !self.branch_sheet_expanded;
+                Task::none()
+            }
+            Message::BranchSheetQuery(q) => {
+                self.branch_sheet_query = q.clone();
+                Task::none()
+            }
+            Message::BranchFilter(q) => {
+                self.branch_filter = q.clone();
+                Task::none()
+            }
+            Message::StashFilter(q) => {
+                self.stash_filter = q.clone();
+                Task::none()
+            }
+            Message::BranchSheetCheckout(name, remote) => {
+                self.branch_sheet_open = false;
+                let next = if *remote {
+                    Message::CheckoutRemoteBranch(name.clone())
+                } else {
+                    Message::CheckoutBranch(name.clone())
+                };
+                self.update(next)
             }
 
             Message::Noop => Task::none(),

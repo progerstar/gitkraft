@@ -162,11 +162,15 @@ pub(crate) fn update(state: &mut GitKraft, message: Message) -> Task<Message> {
                     state.commit_message_backend = settings.commit_message_backend;
                 }
                 use gitkraft_hub::ai::{AiChoice, AiConfig};
-                let config = AiChoice::load().apply(AiConfig::from_env(&|k| std::env::var(k).ok()));
+                let saved = AiChoice::load();
+                let config = saved.apply(AiConfig::from_env(&|k| std::env::var(k).ok()));
                 state.ai_choice = AiChoice {
                     provider: Some(config.provider.name().into()),
                     base_url: Some(config.base_url),
                     model: Some(config.model),
+                    defaults: saved.defaults,
+                    harness: saved.harness,
+                    harness_model: saved.harness_model,
                 };
             }
             Task::none()
@@ -190,10 +194,19 @@ pub(crate) fn update(state: &mut GitKraft, message: Message) -> Task<Message> {
             }
             Task::none()
         }
-        Message::AiPresetPicked(p) => {
-            // A new provider has other models: start from its default.
+        Message::AiAgentPicked(agent) => {
+            use gitkraft_hub::agent_watch::HarnessKind;
+            use gitkraft_hub::assistant::Agent;
             state.ai_key_input.clear();
-            state.ai_choice = p.choice();
+            match agent {
+                // A new provider has other models: start from its remembered default.
+                Agent::Provider(p) => state.ai_choice.pick_preset(&p),
+                Agent::Harness(HarnessKind::Builtin) => {
+                    state.ai_choice.harness = None;
+                    state.ai_choice.harness_model = None;
+                }
+                Agent::Harness(h) => state.ai_choice.pick_harness(h.name(), None),
+            }
             save_ai_choice(state);
             Task::none()
         }
@@ -299,9 +312,15 @@ pub(crate) fn update(state: &mut GitKraft, message: Message) -> Task<Message> {
         }
         Message::AiDiscovered(found) => {
             state.ai_discovering = false;
-            if found.is_empty() {
-                state.active_tab_mut().status_message =
-                    Some("No models found: set an API key or start Ollama / LM Studio".into());
+            // Nothing chosen yet: start with the first provider that is set up.
+            if state.ai_choice.provider.is_none()
+                && state.ai_choice.base_url.is_none()
+                && let Some(p) = found
+                    .iter()
+                    .find_map(|f| gitkraft_hub::ai::Preset::of_url(&f.base_url))
+            {
+                state.ai_choice.pick_preset(&p);
+                save_ai_choice(state);
             }
             state.ai_found = Some(found.clone());
             Task::none()
@@ -310,12 +329,19 @@ pub(crate) fn update(state: &mut GitKraft, message: Message) -> Task<Message> {
             state.ai_key_input.clear();
             state.ai_choice.provider = Some(p.name().to_string());
             state.ai_choice.base_url = Some(base.clone());
-            state.ai_choice.model = Some(model.clone());
+            let preset = current_preset(&state.ai_choice);
+            state.ai_choice.set_model(&preset, &model);
             save_ai_choice(state);
             Task::none()
         }
-        Message::AiModelInput(m) => {
-            state.ai_choice.model = (!m.trim().is_empty()).then(|| m.clone());
+        Message::AiModelInput(m) | Message::AiDefaultModel(m) => {
+            if state.ai_choice.harness.is_some() {
+                state.ai_choice.harness_model = (!m.trim().is_empty()).then(|| m.clone());
+                save_ai_choice(state);
+                return Task::none();
+            }
+            let preset = current_preset(&state.ai_choice);
+            state.ai_choice.set_model(&preset, &m);
             save_ai_choice(state);
             Task::none()
         }
@@ -334,6 +360,7 @@ pub(crate) fn update(state: &mut GitKraft, message: Message) -> Task<Message> {
                 Ok(()) => {
                     tab.error_message = None;
                     tab.status_message = Some(format!("{provider} key saved in the keyring"));
+                    return Task::done(Message::AiDiscover);
                 }
                 Err(e) => tab.error_message = Some(format!("Could not save the key: {e}")),
             }
@@ -606,22 +633,6 @@ fn push_after_commit(state: &mut GitKraft) -> Task<Message> {
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::full_commit_message;
-
-    #[test]
-    fn full_message_joins_summary_and_description() {
-        assert_eq!(full_commit_message(" Fix bug ", ""), "Fix bug");
-        assert_eq!(
-            full_commit_message("Fix bug", "\nWhy it broke\n"),
-            "Fix bug\n\nWhy it broke"
-        );
-        // A description alone is not a commit message.
-        assert_eq!(full_commit_message("  ", "body"), "");
-    }
-}
-
 /// Writes the picked model; a failure is shown instead of lost.
 fn save_ai_choice(state: &mut GitKraft) {
     if let Err(e) = state.ai_choice.save() {
@@ -638,4 +649,20 @@ pub(crate) fn current_preset(choice: &gitkraft_hub::ai::AiChoice) -> gitkraft_hu
         .and_then(Preset::of_url)
         .or_else(|| choice.provider.as_deref().and_then(Preset::parse))
         .unwrap_or(Preset::ALL[0])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::full_commit_message;
+
+    #[test]
+    fn full_message_joins_summary_and_description() {
+        assert_eq!(full_commit_message(" Fix bug ", ""), "Fix bug");
+        assert_eq!(
+            full_commit_message("Fix bug", "\nWhy it broke\n"),
+            "Fix bug\n\nWhy it broke"
+        );
+        // A description alone is not a commit message.
+        assert_eq!(full_commit_message("  ", "body"), "");
+    }
 }

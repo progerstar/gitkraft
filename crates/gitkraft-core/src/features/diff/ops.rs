@@ -65,7 +65,8 @@ pub fn get_working_dir_single_file_diff(repo: &Repository, file_path: &str) -> R
     opts.include_untracked(true)
         .recurse_untracked_dirs(true)
         .show_untracked_content(true)
-        .pathspec(file_path);
+        .pathspec(file_path)
+        .with_context(|| format!("invalid diff path '{file_path}'"))?;
     let diff = repo
         .diff_index_to_workdir(None, Some(&mut opts))
         .context("failed to diff index to workdir for single file")?;
@@ -101,7 +102,8 @@ pub fn get_working_dir_single_file_diff(repo: &Repository, file_path: &str) -> R
 pub fn get_staged_single_file_diff(repo: &Repository, file_path: &str) -> Result<DiffInfo> {
     let head_tree = repo.head().ok().and_then(|r| r.peel_to_tree().ok());
     let mut opts = DiffOptions::new();
-    opts.pathspec(file_path);
+    opts.pathspec(file_path)
+        .with_context(|| format!("invalid diff path '{file_path}'"))?;
     let diff = repo
         .diff_tree_to_index(head_tree.as_ref(), None, Some(&mut opts))
         .context("failed to diff HEAD to index for single file")?;
@@ -199,7 +201,10 @@ pub fn checkout_file_at_commit(repo: &Repository, oid_str: &str, file_path: &str
     let tree = commit.tree().context("commit has no tree")?;
 
     let mut opts = git2::build::CheckoutBuilder::new();
-    opts.path(file_path).force().update_index(true);
+    opts.path(file_path)
+        .with_context(|| format!("invalid checkout path '{file_path}'"))?
+        .force()
+        .update_index(true);
 
     repo.checkout_tree(&tree.into_object(), Some(&mut opts))
         .with_context(|| format!("failed to checkout '{file_path}' from commit {oid_str}"))?;
@@ -257,7 +262,8 @@ pub fn get_single_file_diff(repo: &Repository, oid_str: &str, file_path: &str) -
     };
 
     let mut opts = DiffOptions::new();
-    opts.pathspec(file_path);
+    opts.pathspec(file_path)
+        .with_context(|| format!("invalid diff path '{file_path}'"))?;
 
     let diff = repo
         .diff_tree_to_tree(parent_tree.as_ref(), Some(&commit_tree), Some(&mut opts))
@@ -288,7 +294,8 @@ pub fn diff_file_commit_vs_workdir(
     let commit_tree = commit.tree().context("commit has no tree")?;
 
     let mut opts = DiffOptions::new();
-    opts.pathspec(file_path);
+    opts.pathspec(file_path)
+        .with_context(|| format!("invalid diff path '{file_path}'"))?;
 
     // Diff: commit tree → working directory (including the index)
     let diff = repo
@@ -802,6 +809,16 @@ mod tests {
         checkout_file_at_commit(&repo, &head_oid, "hello.txt").unwrap();
         let content = std::fs::read_to_string(dir.path().join("hello.txt")).unwrap();
         assert_eq!(content.replace("\r\n", "\n"), "Hello, world!\n");
+    }
+
+    #[test]
+    fn checkout_file_at_commit_rejects_nul_path_without_panicking() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = init_repo_with_commit(dir.path());
+        let oid = repo.head().unwrap().target().unwrap().to_string();
+
+        let err = checkout_file_at_commit(&repo, &oid, "invalid\0path").unwrap_err();
+        assert!(err.to_string().contains("invalid checkout path"));
     }
 
     #[test]

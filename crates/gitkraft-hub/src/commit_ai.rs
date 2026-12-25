@@ -510,7 +510,7 @@ pub fn generate_blocking(dir: &Path) -> Result<(String, Vec<String>), String> {
             Ok((message, Vec::new()))
         }
         CommitMessageBackend::Api => {
-            let llm = crate::ai::remote_default().map_err(|e| e.to_string())?;
+            let llm = crate::assistant::assistant_default().map_err(|e| e.to_string())?;
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()

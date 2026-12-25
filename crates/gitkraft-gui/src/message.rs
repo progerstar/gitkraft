@@ -197,8 +197,8 @@ pub enum Message {
     ToggleAiSettings,
     /// Choose the CLI command instead of the selected API model.
     AiUseCommand(bool),
-    /// The AI provider for drafts was picked.
-    AiPresetPicked(gitkraft_hub::ai::Preset),
+    /// A provider or an agent harness chosen to answer.
+    AiAgentPicked(gitkraft_hub::assistant::Agent),
     /// Open the page where the selected provider's key is made.
     AiGetKey,
     /// Look for the models that are available (keys, local servers).
@@ -215,6 +215,8 @@ pub enum Message {
     AiModelPicked(gitkraft_hub::ai::Provider, String, String),
     /// The AI model box changed.
     AiModelInput(String),
+    /// A model chosen from the provider's list: becomes its default.
+    AiDefaultModel(String),
     /// The AI key box changed.
     AiKeyInput(String),
     /// Store the typed key in the system keyring.

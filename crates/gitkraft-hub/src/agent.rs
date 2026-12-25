@@ -157,9 +157,15 @@ fn open(repo: &Path) -> Result<git2::Repository, String> {
 /// A repository-relative path that stays inside the repository.
 fn clean(rel: &str) -> Result<PathBuf, String> {
     let p = Path::new(rel.trim_start_matches("./"));
+    // `has_root` also catches `/etc/passwd` on Windows, where it is not `is_absolute`.
     if p.is_absolute()
-        || p.components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
+        || p.has_root()
+        || p.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir | std::path::Component::Prefix(_)
+            )
+        })
     {
         return Err("paths are relative to the repository root and stay inside it".into());
     }
@@ -171,7 +177,7 @@ fn staged_diff(repo: &Path, path: &str) -> Result<String, String> {
     let head = r.head().ok().and_then(|h| h.peel_to_tree().ok());
     let mut o = git2::DiffOptions::new();
     if !path.is_empty() {
-        o.pathspec(clean(path)?);
+        o.pathspec(clean(path)?).map_err(|e| e.to_string())?;
     }
     let diff = r
         .diff_tree_to_index(head.as_ref(), None, Some(&mut o))

@@ -191,6 +191,10 @@ impl GitKraft {
 
             // ── Tabs ──────────────────────────────────────────────────────
             Message::SwitchTab(index) => {
+                // Branch and stash filters belong to the repository on screen.
+                self.branch_filter.clear();
+                self.stash_filter.clear();
+                self.branch_sheet_open = false;
                 let index = *index;
                 if index < self.tabs.len() {
                     self.active_tab = index;
@@ -281,7 +285,7 @@ impl GitKraft {
             | Message::CommitDescriptionAction(_)
             | Message::ToggleAiSettings
             | Message::AiUseCommand(_)
-            | Message::AiPresetPicked(_)
+            | Message::AiAgentPicked(_)
             | Message::AiGetKey
             | Message::AiDiscover
             | Message::AiDiscovered(_)
@@ -290,6 +294,7 @@ impl GitKraft {
             | Message::AiSignedIn(_)
             | Message::AiModelPicked(..)
             | Message::AiModelInput(_)
+            | Message::AiDefaultModel(_)
             | Message::AiKeyInput(_)
             | Message::AiSaveKey
             | Message::GenerateCommitMessage
